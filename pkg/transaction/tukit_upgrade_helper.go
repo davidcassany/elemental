@@ -197,6 +197,13 @@ func (tc tukitContext) createFstab(trans *Transaction) error {
 			fstabLines = append(fstabLines, line)
 		}
 	}
+	fstabLines = append(fstabLines, fstab.Line{
+		Device:     "/etc",
+		MountPoint: "/etc",
+		FileSystem: "none",
+		Options:    []string{"bind", "x-initrd.mount"},
+		DumpFreq:   0, FsckOrder: 0,
+	})
 
 	return fstab.Write(tc.s, filepath.Join(trans.Path, fstab.File), fstabLines)
 }
