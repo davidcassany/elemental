@@ -38,6 +38,21 @@ import (
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
 )
 
+// loaderBootloader mimics bootloaders storing their config and kernel in a loader dir (e.g. systemd-boot)
+type loaderBootloader struct {
+	*bootloader.None
+	fs vfs.FS
+}
+
+func (l loaderBootloader) InstallLive(i bootloader.InstallCtx) error {
+	for _, dir := range []string{"loader/entries", "boot/os/1.0", "EFI/BOOT"} {
+		if err := vfs.MkdirAll(l.fs, filepath.Join(i.Target, dir), vfs.DirPerm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func TestInstallerMediaSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "InstallerMedia test suite")
@@ -113,6 +128,33 @@ var _ = Describe("InstallerMedia", Label("installermedia"), func() {
 			{"mcopy", "-s", "-i", "/some/dir/build/elemental-installer/efi.img", "/some/dir/build/elemental-installer/efi/EFI", "::"},
 			{"xorriso", "-volid", "LIVE", "-padding", "0", "-outdev", "/some/dir/build/installer.iso"},
 		}))
+	})
+	It("Creates an installation ISO keeping the ESP content only in the ESP image", func() {
+		var treeEntries []string
+		sideEffects["xorriso"] = func(args ...string) ([]byte, error) {
+			entries, err := fs.ReadDir("/some/dir/build/elemental-installer/liveroot")
+			Expect(err).NotTo(HaveOccurred())
+			for _, e := range entries {
+				treeEntries = append(treeEntries, e.Name())
+			}
+			Expect(fs.WriteFile("/some/dir/build/installer.iso", []byte("data"), vfs.FilePerm)).To(Succeed())
+			return []byte{}, nil
+		}
+		d.SourceOS = deployment.NewDirSrc("/some/root")
+		bl := loaderBootloader{None: bootloader.NewNone(s), fs: fs}
+		iso := installer.NewMedia(context.Background(), s, installer.ISO, installer.WithBootloader(bl))
+		iso.OutputDir = "/some/dir/build"
+
+		Expect(iso.Build(d)).To(Succeed())
+		Expect(runner.MatchMilestones([][]string{
+			{"mkfs.vfat", "-n", "EFI", "/some/dir/build/elemental-installer/esp.img"},
+			{"mcopy", "-s", "-i", "/some/dir/build/elemental-installer/esp.img", "/some/dir/build/elemental-installer/esp/boot", "::"},
+			{"mcopy", "-s", "-i", "/some/dir/build/elemental-installer/esp.img", "/some/dir/build/elemental-installer/esp/loader", "::"},
+			{"xorriso", "-volid", "LIVE", "-padding", "0", "-outdev", "/some/dir/build/installer.iso"},
+		})).To(Succeed())
+		Expect(treeEntries).To(ContainElement("EFI"))
+		Expect(treeEntries).NotTo(ContainElement("loader"))
+		Expect(treeEntries).NotTo(ContainElement("boot"))
 	})
 	It("Creates a sparse qcow2 installation disk image", func() {
 		sideEffects["systemd-repart"] = func(args ...string) ([]byte, error) {

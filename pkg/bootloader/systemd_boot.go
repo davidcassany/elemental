@@ -234,7 +234,8 @@ func (b *SystemdBoot) writeLoaderConf(espDir string) error {
 	if err != nil {
 		return err
 	}
-	conf := fmt.Sprintf("default %s%s\ntimeout 5\neditor no\n", DefaultBootID, sdBootEntryExt)
+	// TODO make editor configurable and default to no
+	conf := fmt.Sprintf("default %s%s\ntimeout 5\neditor yes\n", DefaultBootID, sdBootEntryExt)
 	return b.s.FS().WriteFile(path, []byte(conf), vfs.FilePerm)
 }
 

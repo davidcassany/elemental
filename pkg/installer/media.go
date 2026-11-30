@@ -713,6 +713,41 @@ func (i Media) hasLoaderDir(root string) bool {
 	return ok
 }
 
+// extractESPContent restores into the given tree the ESP files which are not stored in the ISO tree, but only
+// in the ESP image of the ISO (see buildISO). This is the case of the loader config, kernel and initrd of
+// bootloaders such as systemd-boot. It is a no-op if the ESP image does not include a loader directory.
+func (i Media) extractESPContent(tempDir, iso, root string) error {
+	imgsDir := filepath.Join(tempDir, "boot-images")
+	err := vfs.MkdirAll(i.s.FS(), imgsDir, vfs.DirPerm)
+	if err != nil {
+		return fmt.Errorf("failed creating boot images directory: %w", err)
+	}
+	defer func() { _ = i.s.FS().RemoveAll(imgsDir) }()
+
+	out, err := i.s.Runner().Run("xorriso", "-osirrox", "on", "-indev", iso, "-extract_boot_images", imgsDir+"/")
+	i.s.Logger().Debug("xorriso output: %s", string(out))
+	if err != nil {
+		return fmt.Errorf("failed extracting boot images from iso '%s': %w", iso, err)
+	}
+
+	espImg := filepath.Join(imgsDir, "gpt_part2_efi.img")
+	if ok, _ := vfs.Exists(i.s.FS(), espImg); !ok {
+		espImg = filepath.Join(imgsDir, "eltorito_img1_uefi.img")
+	}
+
+	// mdir fails if the directory does not exist
+	_, err = i.s.Runner().Run("mdir", "-b", "-i", espImg, "::/"+loaderDir)
+	if err != nil {
+		return nil //nolint:nilerr
+	}
+
+	_, err = i.s.Runner().Run("mcopy", "-s", "-n", "-i", espImg, "::/"+loaderDir, "::/boot", root)
+	if err != nil {
+		return fmt.Errorf("failed extracting ESP content from '%s': %w", espImg, err)
+	}
+	return nil
+}
+
 // espPaths returns the top level paths of the given tree that belong to the ESP partition.
 func (i Media) espPaths(root string) []string {
 	paths := []string{"boot", "EFI"}
@@ -864,6 +899,11 @@ func (i Media) customizeDisk(tempDir string, d *deployment.Deployment, mappedFil
 		return err
 	}
 
+	err = i.extractESPContent(tempDir, i.InputFile, isoDir)
+	if err != nil {
+		return err
+	}
+
 	sync := rsync.NewRsync(i.s, rsync.WithFlags(rsync.DefaultFlags()...))
 	for k, v := range mappedFiles {
 		target := filepath.Join(isoDir, v)
@@ -995,6 +1035,19 @@ func (i Media) buildISO(tempDir, isoDir, osRoot, kernelCmdline string) error {
 		return fmt.Errorf("failed creating EFI image for the installer image: %w", err)
 	}
 
+	// The bootloader artifacts living in the ESP image can't be read from the ISO filesystem by
+	// bootloaders such as systemd-boot, so there is no point on keeping a second copy of them (including
+	// the kernel and initrd) in the ISO tree. The ESP image is exposed both as the El Torito EFI image
+	// (cdrom) and as a GPT partition (hard disk), see xorrisoBootloaderArgs.
+	if i.hasLoaderDir(isoDir) {
+		for _, dir := range []string{loaderDir, "boot"} {
+			err = i.s.FS().RemoveAll(filepath.Join(isoDir, dir))
+			if err != nil {
+				return fmt.Errorf("failed removing '%s' from the ISO tree: %w", dir, err)
+			}
+		}
+	}
+
 	args := []string{
 		"-volid", "LIVE", "-padding", "0",
 		"-outdev", i.outputFile, "-map", isoDir, "/", "-chmod", "0755", "--",
@@ -1048,5 +1101,5 @@ func calcFileChecksum(fs vfs.FS, fileName string) (string, error) {
 
 // reservedPaths returns an array of the paths which can't be overlaid in installer media
 func reservedPaths() []string {
-	return []string{liveDir, installDir, "EFI", "boot"}
+	return []string{liveDir, installDir, "EFI", "boot", loaderDir}
 }
