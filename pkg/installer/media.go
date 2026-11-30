@@ -46,6 +46,7 @@ const (
 	installDir     = "Install"
 	overlayDir     = "Overlay"
 	squashfsImg    = "squashfs.img"
+	loaderDir      = "loader"
 	installCfg     = "install.yaml"
 	isoBootCatalog = "boot.catalog"
 	cfgScript      = "setup.sh"
@@ -198,7 +199,7 @@ func NewMedia(ctx context.Context, s *sys.System, mType MediaType, opts ...Optio
 		o(media)
 	}
 	if media.bl == nil {
-		media.bl, _ = bootloader.New(bootloader.BootGrub, media.s)
+		media.bl, _ = bootloader.New(bootloader.BootSystemdBoot, media.s)
 	}
 	if media.mType == ISO {
 		media.Label = "LIVE"
@@ -671,7 +672,9 @@ func (i Media) prepareOSRoot(sourceOS *deployment.ImageSource, rootDir string) e
 	return nil
 }
 
-// prepareEFI sets the root directory tree of the EFI partition
+// prepareEFI sets the root directory tree of the EFI partition. Bootloaders that can only read the ESP
+// (e.g. systemd-boot) also get their loader config, kernel and initrd copied, as they can't read them from
+// the ISO filesystem.
 func (i Media) prepareEFI(isoDir, efiDir string) error {
 	i.s.Logger().Info("Preparing EFI partition at %s", efiDir)
 
@@ -683,7 +686,40 @@ func (i Media) prepareEFI(isoDir, efiDir string) error {
 		i.s, rsync.WithFlags("--archive", "--recursive", "--no-links"),
 		rsync.WithContext(i.ctx),
 	)
-	return r.SyncData(filepath.Join(isoDir, "EFI"), filepath.Join(efiDir, "EFI"))
+	err = r.SyncData(filepath.Join(isoDir, "EFI"), filepath.Join(efiDir, "EFI"))
+	if err != nil {
+		return err
+	}
+
+	if !i.hasLoaderDir(isoDir) {
+		return nil
+	}
+	for _, dir := range []string{loaderDir, "boot"} {
+		err = vfs.MkdirAll(i.s.FS(), filepath.Join(efiDir, dir), vfs.DirPerm)
+		if err != nil {
+			return fmt.Errorf("failed creating %s directory tree: %w", dir, err)
+		}
+		err = r.SyncData(filepath.Join(isoDir, dir), filepath.Join(efiDir, dir))
+		if err != nil {
+			return fmt.Errorf("failed syncing %s to the EFI partition: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// hasLoaderDir returns true if the given tree includes a systemd-boot style loader directory.
+func (i Media) hasLoaderDir(root string) bool {
+	ok, _ := vfs.Exists(i.s.FS(), filepath.Join(root, loaderDir))
+	return ok
+}
+
+// espPaths returns the top level paths of the given tree that belong to the ESP partition.
+func (i Media) espPaths(root string) []string {
+	paths := []string{"boot", "EFI"}
+	if i.hasLoaderDir(root) {
+		paths = append(paths, loaderDir)
+	}
+	return paths
 }
 
 // addInstallationAssets adds to the ISO directory three the configuration and files required for
@@ -849,16 +885,21 @@ func (i Media) customizeDisk(tempDir string, d *deployment.Deployment, mappedFil
 		}
 	}
 
+	espCopy := []string{}
+	excludes := []string{}
+	for _, p := range i.espPaths(isoDir) {
+		espCopy = append(espCopy, fmt.Sprintf("%s/%s:/%s", isoDir, p, p))
+		excludes = append(excludes, filepath.Join(isoDir, p))
+	}
+
 	parts := []repart.Partition{
 		{
 			Partition: esp,
-			CopyFiles: []string{
-				fmt.Sprintf("%s/boot:/boot", isoDir), fmt.Sprintf("%s/EFI:/EFI", isoDir),
-			},
+			CopyFiles: espCopy,
 		}, {
 			Partition: recovery,
 			CopyFiles: []string{fmt.Sprintf("%s:/", isoDir)},
-			Excludes:  []string{filepath.Join(isoDir, "boot"), filepath.Join(isoDir, "EFI")},
+			Excludes:  excludes,
 		},
 	}
 	return i.createDiskImage(tempDir, i.rawDiskSize, parts)
