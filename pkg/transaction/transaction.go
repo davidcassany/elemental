@@ -41,6 +41,8 @@ func New(ctx context.Context, s *sys.System, d *deployment.Deployment, name stri
 	switch name {
 	case "snapper":
 		return NewSnapper(ctx, s), nil
+	case "tukit":
+		return NewTukit(ctx, s), nil
 	case "overwrite":
 		return NewOverwrite(ctx, s, d, lsblk.NewLsDevice(s)), nil
 	}
