@@ -60,8 +60,9 @@ type InstallCtx struct {
 }
 
 const (
-	BootNone = "none"
-	BootGrub = "grub"
+	BootNone        = "none"
+	BootGrub        = "grub"
+	BootSystemdBoot = "systemd-boot"
 )
 
 type None struct {
@@ -98,6 +99,8 @@ func New(name string, s *sys.System) (Bootloader, error) {
 		return NewNone(s), nil
 	case BootGrub:
 		return NewGrub(s), nil
+	case BootSystemdBoot:
+		return NewSystemdBoot(s), nil
 	}
 
 	return nil, fmt.Errorf("new bootloader '%s': %w", name, errors.ErrUnsupported)
