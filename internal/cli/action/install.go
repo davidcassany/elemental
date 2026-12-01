@@ -138,7 +138,7 @@ func setBootloader(s *sys.System, d *deployment.Deployment, bootloaderType, cmdl
 	if d.BootConfig == nil {
 		d.BootConfig = &deployment.BootConfig{}
 	}
-	if bootloaderType != bootloader.BootNone {
+	if bootloaderType != "" {
 		d.BootConfig.Bootloader = bootloaderType
 	}
 

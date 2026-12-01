@@ -81,9 +81,8 @@ func NewInstallCommand(appName string, action func(context.Context, *cli.Command
 				Destination: &InstallArgs.CreateBootEntry,
 			},
 			&cli.StringFlag{
-				Name:        "bootloader",
+				Name:        "bootloader [grub, systemd-boot]",
 				Aliases:     []string{"b"},
-				Value:       "grub",
 				Usage:       "Bundled bootloader to install to ESP",
 				Destination: &InstallArgs.Bootloader,
 			},
@@ -111,8 +110,7 @@ func NewInstallCommand(appName string, action func(context.Context, *cli.Command
 			},
 			&cli.StringFlag{
 				Name:        "snapshotter",
-				Usage:       "Snapshotter [snapper, overwrite]",
-				Value:       "snapper",
+				Usage:       "Snapshotter [snapper, overwrite, tukit]",
 				Destination: &InstallArgs.Snapshotter,
 			},
 		},
