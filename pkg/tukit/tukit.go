@@ -68,18 +68,20 @@ func (t Tukit) Open(ctx context.Context, base int) (*Transaction, error) {
 // Call runs the given command in a chroot of the transaction snapshot,
 // sharing the host namespaces (tukit call).
 func (t Tukit) Call(ctx context.Context, trans *Transaction, command string, args ...string) ([]byte, error) {
-	return t.runIn(ctx, trans, "call", command, args)
+	args = append([]string{"call", strconv.Itoa(trans.ID), command}, args...)
+	return t.run(ctx, args...)
 }
 
 // Execute runs the given command in an isolated environment of the transaction
 // snapshot (tukit execute).
 func (t Tukit) Execute(ctx context.Context, trans *Transaction, command string, args ...string) ([]byte, error) {
-	return t.runIn(ctx, trans, "execute", command, args)
+	args = append([]string{"--continue=" + strconv.Itoa(trans.ID), "execute", command}, args...)
+	return t.run(ctx, args...)
 }
 
 // Close finalizes the transaction and sets the snapshot as the new default.
 func (t Tukit) Close(ctx context.Context, trans *Transaction) error {
-	if _, err := t.run(ctx, continueArg(trans), "close"); err != nil {
+	if _, err := t.run(ctx, "close", strconv.Itoa(trans.ID)); err != nil {
 		return fmt.Errorf("closing transaction %d: %w", trans.ID, err)
 	}
 	return nil
@@ -87,7 +89,7 @@ func (t Tukit) Close(ctx context.Context, trans *Transaction) error {
 
 // Abort discards the transaction and its snapshot.
 func (t Tukit) Abort(ctx context.Context, trans *Transaction) error {
-	if _, err := t.run(ctx, continueArg(trans), "abort"); err != nil {
+	if _, err := t.run(ctx, "abort", strconv.Itoa(trans.ID)); err != nil {
 		return fmt.Errorf("aborting transaction %d: %w", trans.ID, err)
 	}
 	return nil
@@ -106,25 +108,12 @@ func (t Tukit) Rollback(ctx context.Context, id int) error {
 	return nil
 }
 
-func (t Tukit) runIn(ctx context.Context, trans *Transaction, verb, command string, cmdArgs []string) ([]byte, error) {
-	args := append([]string{continueArg(trans), verb, command}, cmdArgs...)
-	out, err := t.run(ctx, args...)
-	if err != nil {
-		return out, fmt.Errorf("running '%s' in transaction %d: %w", command, trans.ID, err)
-	}
-	return out, nil
-}
-
 func (t Tukit) run(ctx context.Context, args ...string) ([]byte, error) {
 	out, err := t.s.Runner().RunContext(ctx, binary, args...)
 	if err != nil {
 		return out, fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
 	}
 	return out, nil
-}
-
-func continueArg(trans *Transaction) string {
-	return "--continue=" + strconv.Itoa(trans.ID)
 }
 
 var openIDRe = regexp.MustCompile(`(?m)^(?:.*\D)?(\d+)\s*$`)

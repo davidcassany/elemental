@@ -35,8 +35,8 @@ import (
 	"github.com/suse/elemental/v3/pkg/tukit"
 )
 
-// errTukitNotImplemented is returned by the not yet implemented parts of the tukit transaction.
-//var errTukitNotImplemented = errors.New("not implemented")
+const stockTmpl = ".%s.stock"
+const syncSuffix = ".syncpoint"
 
 type tukitContext struct {
 	ctx          context.Context
@@ -143,10 +143,18 @@ func (t *tukitT) Commit(trans *Transaction, cleanup func() error) (err error) {
 
 	t.s.Logger().Info("Committing transaction")
 
-	// TODO should have kept the tukit Transaction instead?
-	err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
-	if err != nil {
-		return fmt.Errorf("closing current transaction: %w", err)
+	if trans.ID == 1 {
+		t.snap.SetDefault(trans.Path, trans.ID, map[string]string{})
+	} else {
+		// TODO this shouldn't be needed
+		err = t.snap.SetPermissions(trans.Path, trans.ID, true)
+		if err != nil {
+			return fmt.Errorf("configuring new snapshot as read-only: %w", err)
+		}
+		err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
+		if err != nil {
+			return fmt.Errorf("closing current transaction: %w", err)
+		}
 	}
 
 	// Default snapshot is already set, hence from now on the transaction can't be rolledback
@@ -175,7 +183,11 @@ func (t *tukitT) Rollback(trans *Transaction, e error) (err error) {
 	}
 	t.s.Logger().Error("Closing transaction due to a failure: %v", e)
 	err = t.cleanStack.Cleanup(e)
-	err = errors.Join(err, t.tukit.Abort(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path}))
+	if trans.ID == 1 {
+		err = t.snap.DeleteByPath(trans.Path)
+	} else {
+		err = errors.Join(err, t.tukit.Abort(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path}))
+	}
 	trans.status = failed
 	return err
 }
@@ -275,7 +287,10 @@ func (t *tukitT) createNewSnapshot(baseID int) (*Transaction, error) {
 			return nil, err
 		}
 		path = filepath.Join(t.rootDir, fmt.Sprintf(snapshotPathTmpl, newID))
-		// TODO handle /etc management for the first case
+		err = btrfs.CreateSubvolume(t.s, filepath.Join(path, "etc"), true)
+		if err != nil {
+			return nil, fmt.Errorf("creating /etc subvolume: %w", err)
+		}
 	} else {
 		tt, err := t.tukit.Open(t.ctx, 0)
 		if err != nil {
@@ -313,25 +328,6 @@ func (t *tukitT) mountPartition(part *deployment.Partition, mountPoint string) e
 	return nil
 }
 
-// mountPartitionToTempDir mounts the given partition to a temporary directory. In addition
-// it also sets the umount cleanup task and the temporary directory removal task.
-// TODO code duplication from snapper implementation, figure out a way to share the logic
-// TODO unused method, if it remains like that it should be removed
-func (t *tukitT) mountPartitionToTempDir(part *deployment.Partition) (string, error) {
-	mountPoint, err := vfs.TempDir(t.s.FS(), "", "elemental_"+part.Role.String())
-	if err != nil {
-		return "", fmt.Errorf("creating a temporary directory: %w", err)
-	}
-	t.cleanStack.PushSuccessOnly(func() error { return t.s.FS().RemoveAll(mountPoint) })
-
-	err = t.mountPartition(part, mountPoint)
-	if err != nil {
-		return "", err
-	}
-
-	return mountPoint, nil
-}
-
 // mountVol mounts the given volume from the given partition. In addition it also sets
 // the umount cleanup task.
 // TODO code duplication from snapper implementation, figure out a way to share the logic
@@ -366,45 +362,26 @@ func (t *tukitT) preparePartitions(baseID int, trans *Transaction) error {
 			}
 		}
 
-		// TODO ignoring snapshotted volumes entirely, do we need other snapshotted voludes other then /etc?
-		// TODO mounting RW volumes is actually needed|wanted?
 		for _, rwVol := range part.RWVolumes {
 			volumePath := filepath.Join(trans.Path, rwVol.Path)
 			err := vfs.MkdirAll(t.s.FS(), filepath.Dir(volumePath), vfs.DirPerm)
 			if err != nil {
-				return fmt.Errorf("creating snapshotted subvolume path for '%s': %w", rwVol.Path, err)
+				return fmt.Errorf("creating subvolume path for '%s': %w", rwVol.Path, err)
 			}
-			/*if rwVol.Snapshotted {
-				rootPath := trans.Path
-				basePath := filepath.Join(t.rootDir, fmt.Sprintf(snapshotPathTmpl, baseID))
-				if part.Role != deployment.System {
-					tmpDir, err := sn.mountPartitionToTempDir(part)
-					if err != nil {
-						return fmt.Errorf("mounting partition '%s' to temp dir: %w", part.UUID, err)
-					}
-					rootPath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, trans.ID))
-					basePath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, baseID))
-				}
-				sn.s.Logger().Debug("Creating snapshotted subvolume for '%s'", rwVol.Path)
-				merge, err := sn.createSnapshottedVol(baseID, rwVol, rootPath, basePath)
-				if err != nil {
-					return fmt.Errorf("creating snapshotted subvolume '%s': %w", rwVol.Path, err)
-				}
-				if merge != nil {
-					trans.Merges[rwVol.Path] = merge
-				}
-				if part.Role != deployment.System {
-					err = sn.mountVol(part, filepath.Join(fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path), volumePath)
-					if err != nil {
-						return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
+			if rwVol.Snapshotted {
+				if baseID > 0 {
+					trans.Merges[rwVol.Path] = &Merge{
+						Old:      filepath.Join("/", fmt.Sprintf(snapshotPathTmpl, baseID), fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path))),
+						Modified: filepath.Join(trans.Path, rwVol.Path, filepath.Base(rwVol.Path)+syncSuffix),
+						New:      filepath.Join(trans.Path, rwVol.Path),
 					}
 				}
-			} else {*/
+				continue
+			}
 			err = t.mountVol(part, rwVol.Path, volumePath)
 			if err != nil {
 				return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
 			}
-			//}
 		}
 	}
 	return nil

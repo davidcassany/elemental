@@ -77,10 +77,10 @@ var _ = Describe("Tukit", Label("tukit"), func() {
 		Expect(tk.Close(ctx, trans)).To(Succeed())
 		Expect(tk.Abort(ctx, trans)).To(Succeed())
 		Expect(runner.CmdsMatch([][]string{
-			{"tukit", "--continue=5", "call", "ls", "-l"},
+			{"tukit", "call", "5", "ls", "-l"},
 			{"tukit", "--continue=5", "execute", "true"},
-			{"tukit", "--continue=5", "close"},
-			{"tukit", "--continue=5", "abort"},
+			{"tukit", "close", "5"},
+			{"tukit", "abort", "5"},
 		})).To(Succeed())
 	})
 	It("rolls back", func() {

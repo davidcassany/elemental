@@ -29,6 +29,8 @@ import (
 	"github.com/suse/elemental/v3/pkg/unpack"
 )
 
+const mergeTool = "/usr/libexec/transactional-update-sync-etc-state"
+
 // SyncImageContent syncs the given image tree to the given transaction.
 // TODO code duplication from snapper_upgrade_helper implementation, figure out a way to share the logic
 func (tc tukitContext) SyncImageContent(imgSrc *deployment.ImageSource, trans *Transaction, opts ...unpack.Opt) (err error) {
@@ -62,7 +64,21 @@ func (tc tukitContext) Merge(trans *Transaction) (err error) {
 		return fmt.Errorf("transaction '%d' is not started", trans.ID)
 	}
 
-	// TODO implement merging logic for tukit snapshotter
+	err = tc.createStockSnapshot(trans)
+	if err != nil {
+		return fmt.Errorf("creating stock contents snapshot")
+	}
+
+	tc.s.Logger().Info("Configure snapper")
+	err = tc.configureSnapper(trans)
+	if err != nil {
+		return fmt.Errorf("configuring snapper: %w", err)
+	}
+
+	err = tc.merge(trans)
+	if err != nil {
+		return fmt.Errorf("merging transaction %d: %w", trans.ID, err)
+	}
 
 	return nil
 }
@@ -111,7 +127,6 @@ func (tc tukitContext) GenerateKernelCmdline(trans *Transaction) string {
 // syncSnapshotExcludes sets the excluded directories for the image source sync.
 // non snapshotted rw volumes are excluded on upgrades, but included for the very first
 // snapshots at installation time.
-// TODO code duplication from snapper_upgrade_helper implementation, figure out a way to share the logic
 func (tc tukitContext) syncSnapshotExcludes(fullSync bool) []string {
 	excludes := []string{filepath.Join("/", snapper.SnapshotsPath)}
 	for _, part := range tc.partitions {
@@ -119,9 +134,7 @@ func (tc tukitContext) syncSnapshotExcludes(fullSync bool) []string {
 			excludes = append(excludes, part.MountPoint)
 		}
 		for _, rwVol := range part.RWVolumes {
-			/*if rwVol.Snapshotted {
-				excludes = append(excludes, filepath.Join(rwVol.Path, snapper.SnapshotsPath))
-			} else*/if !fullSync {
+			if !fullSync {
 				excludes = append(excludes, rwVol.Path)
 			}
 		}
@@ -171,14 +184,14 @@ func (tc tukitContext) createFstab(trans *Transaction) error {
 			fstabLines = append(fstabLines, line)
 		}
 		for _, rwVol := range part.RWVolumes {
+			if rwVol.Snapshotted {
+				continue
+			}
+
 			var subVol string
 			var line fstab.Line
 
-			/*if rwVol.Snapshotted {
-				subVol = filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path)
-			} else {*/
 			subVol = filepath.Join(btrfs.TopSubVol, rwVol.Path)
-			//}
 			opts := rwVol.MountOpts
 			opts = append(opts, fmt.Sprintf("subvol=%s", subVol))
 			line.Device = fmt.Sprintf("PARTUUID=%s", part.UUID)
@@ -206,4 +219,65 @@ func (tc tukitContext) createFstab(trans *Transaction) error {
 	})
 
 	return fstab.Write(tc.s, filepath.Join(trans.Path, fstab.File), fstabLines)
+}
+
+// configureSnapper sets the snapper configuration for root and any snapshotted volume.
+func (tc tukitContext) configureSnapper(trans *Transaction) error {
+	err := tc.snap.ConfigureRoot(trans.Path, tc.maxSnapshots)
+	if err != nil {
+		return fmt.Errorf("setting root configuration: %w", err)
+	}
+
+	src := filepath.Join(trans.Path, "../../")
+	target := filepath.Join(trans.Path, snapper.SnapshotsPath)
+	err = vfs.MkdirAll(tc.s.FS(), target, vfs.DirPerm)
+	if err != nil {
+		return fmt.Errorf("creating snapshots dir: %w", err)
+	}
+
+	err = tc.s.Mounter().Mount(src, target, "", []string{"bind"})
+	if err != nil {
+		return fmt.Errorf("mounting snapshots volume: %w", err)
+	}
+
+	tc.cleanStack.Push(func() error { return tc.s.Mounter().Unmount(target) })
+	return nil
+}
+
+func (tc tukitContext) createStockSnapshot(trans *Transaction) error {
+	var err error
+	for _, rwVol := range tc.partitions.GetSnapshottedVolumes() {
+		base := filepath.Join(trans.Path, rwVol.Path)
+		snapshot := filepath.Join(trans.Path, fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path)))
+
+		err = tc.s.FS().RemoveAll(snapshot)
+		if err != nil {
+			return fmt.Errorf("removing any pre-existing stock %q", rwVol.Path)
+		}
+
+		err = btrfs.CreateSnapshot(tc.s, snapshot, base, true, true)
+		if err != nil {
+			return fmt.Errorf("creating stock snapshot for %q: %w", rwVol.Path, err)
+		}
+		tc.cleanStack.PushErrorOnly(func() error {
+			btrfs.DeleteSubvolume(tc.s, snapshot)
+			return nil
+		})
+	}
+	return nil
+}
+
+func (tc tukitContext) merge(trans *Transaction) error {
+	for path, merge := range trans.Merges {
+		if merge == nil {
+			tc.s.Logger().Warn("ignoring invalid merge for %q", path)
+			continue
+		}
+		out, err := tc.s.Runner().RunContext(tc.ctx, mergeTool, "--keep-syncpoint", merge.Modified, merge.New, merge.Old)
+		if err != nil {
+			return fmt.Errorf("merging %q:\n%q\n%w", path, out, err)
+		}
+		//TODO cleanup transactional-update.comparewith
+	}
+	return nil
 }
