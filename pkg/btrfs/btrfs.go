@@ -65,14 +65,20 @@ func NoCopyOnWrite(s *sys.System, path string) error {
 }
 
 // CreateSnapshot creates a btrfs snapshot to the given path from the given base
-func CreateSnapshot(s *sys.System, path, base string, copyOnWrite bool) error {
+func CreateSnapshot(s *sys.System, path, base string, copyOnWrite, readOnly bool) error {
 	s.Logger().Debug("Creating snapshot: %s", path)
 	err := vfs.MkdirAll(s.FS(), filepath.Dir(path), vfs.DirPerm)
 	if err != nil {
 		return fmt.Errorf("creating snapshot subvolume path %s: %w", path, err)
 	}
 
-	cmdOut, err := s.Runner().Run("btrfs", "subvolume", "snapshot", base, path)
+	args := []string{"subvolume", "snapshot"}
+	if readOnly {
+		args = append(args, "-r")
+	}
+	args = append(args, base, path)
+
+	cmdOut, err := s.Runner().Run("btrfs", args...)
 	if err != nil {
 		return fmt.Errorf("creating snapshot subvolume '%s': %s: %w", path, string(cmdOut), err)
 	}

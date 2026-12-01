@@ -332,7 +332,7 @@ func (sn snapperT) createSnapshottedVolWithMerge(root string, target string, rwV
 		return nil, fmt.Errorf("creating the pre-transaction snapshot for volume '%s': %w", rwVol.Path, err)
 	}
 	oldStockPath := filepath.Join(root, rwVol.Path, fmt.Sprintf(snapshotPathTmpl, stock[0]))
-	err = btrfs.CreateSnapshot(sn.s, target, oldStockPath, !rwVol.NoCopyOnWrite)
+	err = btrfs.CreateSnapshot(sn.s, target, oldStockPath, !rwVol.NoCopyOnWrite, false)
 	if err != nil {
 		return nil, fmt.Errorf("creating the snapshotted volume '%s': %w", rwVol.Path, err)
 	}

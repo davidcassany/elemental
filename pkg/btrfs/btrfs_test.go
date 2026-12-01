@@ -69,10 +69,16 @@ var _ = Describe("DirectoryUnpacker", Label("directory"), func() {
 		})).To(Succeed())
 	})
 	It("creates a snapshot without copy on write", func() {
-		Expect(btrfs.CreateSnapshot(s, "/path/to/new/subvolume", "/path/to/old/subvolume", false)).To(Succeed())
+		Expect(btrfs.CreateSnapshot(s, "/path/to/new/subvolume", "/path/to/old/subvolume", false, false)).To(Succeed())
 		Expect(runner.IncludesCmds([][]string{
 			{"btrfs", "subvolume", "snapshot", "/path/to/old/subvolume", "/path/to/new/subvolume"},
 			{"chattr", "+C", "/path/to/new/subvolume"},
+		})).To(Succeed())
+	})
+	It("creates a read-only snapshot without copy on write", func() {
+		Expect(btrfs.CreateSnapshot(s, "/path/to/new/subvolume", "/path/to/old/subvolume", true, true)).To(Succeed())
+		Expect(runner.IncludesCmds([][]string{
+			{"btrfs", "subvolume", "snapshot", "-r", "/path/to/old/subvolume", "/path/to/new/subvolume"},
 		})).To(Succeed())
 	})
 	It("creates a quota group", func() {
