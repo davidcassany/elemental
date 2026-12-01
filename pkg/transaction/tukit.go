@@ -19,370 +19,118 @@ package transaction
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 
-	"github.com/suse/elemental/v3/pkg/block"
-	"github.com/suse/elemental/v3/pkg/block/lsblk"
 	"github.com/suse/elemental/v3/pkg/btrfs"
-	"github.com/suse/elemental/v3/pkg/cleanstack"
 	"github.com/suse/elemental/v3/pkg/deployment"
-	"github.com/suse/elemental/v3/pkg/snapper"
+	"github.com/suse/elemental/v3/pkg/fstab"
 	"github.com/suse/elemental/v3/pkg/sys"
-	"github.com/suse/elemental/v3/pkg/sys/vfs"
 	"github.com/suse/elemental/v3/pkg/tukit"
 )
 
 const stockTmpl = ".%s.stock"
 const syncSuffix = ".syncpoint"
 
-type tukitContext struct {
-	ctx          context.Context
-	s            *sys.System
-	partitions   deployment.Partitions
-	cleanStack   *cleanstack.CleanStack
-	snap         *snapper.Snapper
-	tukit        *tukit.Tukit
-	maxSnapshots int
-}
-
-// checkCancelled returns the given error if not nil, otherwise it returns the context error if any.
-func (tc tukitContext) checkCancelled(err error) error {
-	if err != nil {
-		return err
-	}
-	return tc.ctx.Err()
-}
-
-// tukitT is a transaction.Interface implementation based on tukit
+// tukitBackend is the btrfsBackend implementation based on tukit
 // (https://github.com/openSUSE/transactional-update).
-type tukitT struct {
-	tukitContext
-	defaultID    int
-	activeID     int
-	rootDir      string
-	hwPartitions block.PartitionList
+type tukitBackend struct {
+	*btrfsT
+	tukit *tukit.Tukit
 }
+
+var _ btrfsBackend = tukitBackend{}
 
 // NewTukit returns a tukit based transaction implementation.
 func NewTukit(ctx context.Context, s *sys.System) Interface {
-	return &tukitT{
-		tukitContext: tukitContext{
-			ctx:          ctx,
-			s:            s,
-			cleanStack:   cleanstack.NewCleanStack(),
-			snap:         snapper.New(s),
-			tukit:        tukit.New(s),
-			maxSnapshots: maxSnapshots,
-		},
-	}
+	b := newBtrfs(ctx, s)
+	b.backend = tukitBackend{btrfsT: b, tukit: tukit.New(s)}
+	return b
 }
 
-// Init checks the initial tukit configuration and sets it up if needed.
-func (t *tukitT) Init(d deployment.Deployment) (uh UpgradeHelper, err error) {
-	defer func() { err = t.checkCancelled(err) }()
-	t.s.Logger().Info("Initializing tukit transactioner context")
-
-	for _, disk := range d.Disks {
-		t.partitions = append(t.partitions, disk.Partitions...)
-	}
-
-	// probe the host (system partition, current and default snapshot IDs)
-	// and initialize the root volumes if this is a fresh install.
-	// TODO: figure out how to extract this part for the snapper transaction, code
-	// duplicatiom form snapper implemenetation.
-	if ok, err := t.isInitiated(d); ok {
-		return t.tukitContext, nil
-	} else if err != nil {
-		return nil, fmt.Errorf("checking layout state: %w", err)
-	}
-
-	err = t.snap.InitRootVolumes(t.rootDir)
-	if err != nil {
-		return nil, fmt.Errorf("initializing subvolumes: %w", err)
-	}
-
-	return t.tukitContext, nil
-}
-
-// Start opens a new tukit transaction and returns the work in progress transaction object.
-func (t *tukitT) Start() (trans *Transaction, err error) {
-	defer func() { err = t.checkCancelled(err) }()
-
-	t.s.Logger().Info("Starting a tukit transaction")
-
-	if len(t.hwPartitions) == 0 {
-		return nil, fmt.Errorf("uninitialized transactioner")
-	}
-
-	t.s.Logger().Info("Creating new snapshot")
-	trans, err = t.createNewSnapshot(t.defaultID)
-	if err != nil {
-		return nil, fmt.Errorf("creating new snapshot: %w", err)
-	}
-
-	t.s.Logger().Info("Setting RW subvolumes")
-	err = t.preparePartitions(t.defaultID, trans)
-	if err != nil {
-		err = fmt.Errorf("preparing partitions: %w", err)
-		return trans, t.Rollback(trans, err)
-	}
-
-	return trans, nil
-}
-
-// Commit closes the given transaction.
-func (t *tukitT) Commit(trans *Transaction, cleanup func() error) (err error) {
-	defer func() { err = t.checkCancelled(err) }()
-
-	if trans.status != started {
-		return fmt.Errorf("transaction '%d' is not started", trans.ID)
-	}
-
-	t.s.Logger().Info("Committing transaction")
-
-	if trans.ID == 1 {
-		t.snap.SetDefault(trans.Path, trans.ID, map[string]string{})
-	} else {
-		// TODO this shouldn't be needed
-		err = t.snap.SetPermissions(trans.Path, trans.ID, true)
-		if err != nil {
-			return fmt.Errorf("configuring new snapshot as read-only: %w", err)
-		}
-		err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
-		if err != nil {
-			return fmt.Errorf("closing current transaction: %w", err)
-		}
-	}
-
-	// Default snapshot is already set, hence from now on the transaction can't be rolledback
-	// anymore.
-	trans.status = committed
-	if cleanup != nil {
-		t.cleanStack.Push(cleanup)
-	}
-	t.cleanStack.Push(func() error { return t.snap.Cleanup(t.rootDir, t.maxSnapshots) })
-
-	err = t.cleanStack.Cleanup(err)
-	if err != nil {
-		t.s.Logger().Error("transaction cleanup procedure failed after committing")
-	}
-	t.s.Logger().Info("Transaction closed")
-
-	return err
-}
-
-// Rollback aborts the given in progress transaction and deletes its associated resources.
-// TODO consider abort should run even if the context is cancelled
-func (t *tukitT) Rollback(trans *Transaction, e error) (err error) {
-	if trans.status == committed {
-		t.s.Logger().Warn("cannot rollback a committed transaction")
-		return e
-	}
-	t.s.Logger().Error("Closing transaction due to a failure: %v", e)
-	err = t.cleanStack.Cleanup(e)
-	if trans.ID == 1 {
-		err = t.snap.DeleteByPath(trans.Path)
-	} else {
-		err = errors.Join(err, t.tukit.Abort(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path}))
-	}
-	trans.status = failed
-	return err
-}
-
-// GetActiveSnapshotIDs returns the IDs of the existing snapshots.
-func (t *tukitT) GetActiveSnapshotIDs() ([]int, error) {
-	snaps, err := t.snap.ListSnapshots(t.rootDir, "root")
-	if err != nil {
-		return nil, fmt.Errorf("listing snapshots: %w", err)
-	}
-
-	snapIDs := make([]int, len(snaps))
-
-	for i := range snaps {
-		snapIDs[i] = snaps[i].Number
-	}
-
-	return snapIDs, nil
-}
-
-// isInitiatied checks if the current snapper instance is already initiated.
-// Does nothing if it is already initiated or initiates it if it is not.
-func (t *tukitT) isInitiated(d deployment.Deployment) (bool, error) {
-	if t.defaultID > 0 {
-		return true, nil
-	}
-	err := t.probe(d)
-	if err != nil {
-		return false, err
-	}
-	return t.defaultID > 0, nil
-}
-
-// probe analyses the current host and finds the current system partition and
-// the root of the current snapshot.
-// TODO code duplication from snapper implementation, figure out a way to share the logic
-func (t *tukitT) probe(d deployment.Deployment) (err error) {
-	blockDev := lsblk.NewLsDevice(t.s)
-	t.hwPartitions, err = blockDev.GetAllPartitions()
-	if err != nil {
-		return fmt.Errorf("probing host partitions: %w", err)
-	}
-
-	sysPart := d.GetSystemPartition()
-	if sysPart == nil {
-		return fmt.Errorf("no system partition defined in deployment")
-	}
-
-	part := t.hwPartitions.GetByUUIDNameOrLabel(sysPart.UUID, sysPart.Role.String(), sysPart.Label)
-	if part == nil {
-		return fmt.Errorf("system partition not found: %+v", sysPart)
-	}
-
-	mountPoints, err := t.s.Mounter().GetMountPoints(part.Path)
-	if err != nil {
-		return fmt.Errorf("getting mount points: %w", err)
-	} else if len(mountPoints) == 0 {
-		return fmt.Errorf("no mountpoints found for device '%s'", part.Path)
-	}
-
-	r := regexp.MustCompile(fmt.Sprintf(`%s/.snapshots/\d+/snapshot$`, btrfs.TopSubVol))
-	for _, mnt := range mountPoints {
-		for _, opt := range mnt.Opts {
-			if r.Match([]byte(opt)) {
-				t.rootDir = mnt.Path
-			}
-		}
-	}
-
-	// TODO: Is it possible to achieve the same without having to call Snapper?
-	if t.rootDir != "" {
-		snaps, err := t.snap.ListSnapshots(t.rootDir, "root")
-		if err != nil {
-			return fmt.Errorf("listing snapshots: %w", err)
-		}
-		t.defaultID = snaps.GetDefault()
-		t.activeID = snaps.GetActive()
-	} else {
-		// Assume a freshly formatted partition
-		// setting root over top level volume
-		t.rootDir = filepath.Join(mountPoints[0].Path, btrfs.TopSubVol)
-	}
-
-	return nil
-}
-
-// createNewSnapshot creates a new snapshot based on the given baseID. In case basedID == 0, this method
-// assumes it will be creating the first snapshot.
-func (t *tukitT) createNewSnapshot(baseID int) (*Transaction, error) {
-	var newID int
-	var err error
-	var path string
-
+func (t tukitBackend) createSnapshot(baseID int) (int, string, error) {
 	if baseID == 0 {
-		newID, err = t.snap.FirstRootSnapshot(t.rootDir, map[string]string{updateProgress: "yes"})
+		newID, err := t.snap.FirstRootSnapshot(t.rootDir, map[string]string{updateProgress: "yes"})
 		if err != nil {
-			return nil, err
+			return 0, "", err
 		}
-		path = filepath.Join(t.rootDir, fmt.Sprintf(snapshotPathTmpl, newID))
+		path := filepath.Join(t.rootDir, fmt.Sprintf(snapshotPathTmpl, newID))
 		err = btrfs.CreateSubvolume(t.s, filepath.Join(path, "etc"), true)
 		if err != nil {
-			return nil, fmt.Errorf("creating /etc subvolume: %w", err)
+			return 0, "", fmt.Errorf("creating /etc subvolume: %w", err)
 		}
-	} else {
-		tt, err := t.tukit.Open(t.ctx, 0)
+		return newID, path, nil
+	}
+
+	tt, err := t.tukit.Open(t.ctx, 0)
+	if err != nil {
+		return 0, "", fmt.Errorf("opening a new tukit transaction: %w", err)
+	}
+	return tt.ID, tt.Path, nil
+}
+
+func (t tukitBackend) prepareSnapshottedVol(baseID int, _ *deployment.Partition, rwVol deployment.RWVolume, trans *Transaction) error {
+	if baseID > 0 {
+		trans.Merges[rwVol.Path] = &Merge{
+			Old:      filepath.Join("/", fmt.Sprintf(snapshotPathTmpl, baseID), fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path))),
+			Modified: filepath.Join(trans.Path, rwVol.Path, filepath.Base(rwVol.Path)+syncSuffix),
+			New:      filepath.Join(trans.Path, rwVol.Path),
+		}
+	}
+	return nil
+}
+
+func (t tukitBackend) finalize(trans *Transaction) error {
+	if trans.ID == 1 {
+		err := t.snap.SetDefault(trans.Path, trans.ID, map[string]string{})
 		if err != nil {
-			return nil, fmt.Errorf("opening a new tukit transaction: %w", err)
+			return fmt.Errorf("setting new default snapshot: %w", err)
 		}
-		newID = tt.ID
-		path = tt.Path
+		return nil
 	}
 
-	return &Transaction{
-		ID:     newID,
-		Path:   path,
-		Merges: map[string]*Merge{},
-		status: started,
-	}, nil
-}
-
-// mountPartition mounts the given partition to the given mount point. In addition it also
-// sets the umount cleanup task.
-// TODO code duplication from snapper implementation, figure out a way to share the logic
-func (t *tukitT) mountPartition(part *deployment.Partition, mountPoint string) error {
-	err := vfs.MkdirAll(t.s.FS(), mountPoint, vfs.DirPerm)
+	// TODO this shouldn't be needed
+	err := t.snap.SetPermissions(trans.Path, trans.ID, true)
 	if err != nil {
-		return fmt.Errorf("creating partition mountpoint path '%s': %w", mountPoint, err)
+		return fmt.Errorf("configuring new snapshot as read-only: %w", err)
 	}
-	bPart := t.hwPartitions.GetByUUID(part.UUID)
-	if bPart == nil {
-		return fmt.Errorf("partition '%s' not found", part.UUID)
-	}
-	err = t.s.Mounter().Mount(bPart.Path, mountPoint, "", []string{"rw"})
+	err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
 	if err != nil {
-		return fmt.Errorf("mounting partition at '%s': %w", mountPoint, err)
+		return fmt.Errorf("closing current transaction: %w", err)
 	}
-	t.cleanStack.Push(func() error { return t.s.Mounter().Unmount(mountPoint) })
 	return nil
 }
 
-// mountVol mounts the given volume from the given partition. In addition it also sets
-// the umount cleanup task.
-// TODO code duplication from snapper implementation, figure out a way to share the logic
-func (t *tukitT) mountVol(part *deployment.Partition, volumePath, mountPoint string) error {
-	bPart := t.hwPartitions.GetByUUID(part.UUID)
-	if bPart == nil {
-		return fmt.Errorf("partition '%s' not found", part.UUID)
+func (t tukitBackend) abort(trans *Transaction) error {
+	if trans.ID == 1 {
+		return t.snap.DeleteByPath(trans.Path)
 	}
-	err := vfs.MkdirAll(t.s.FS(), mountPoint, vfs.DirPerm)
-	if err != nil {
-		return fmt.Errorf("creating mountpoint at '%s': %w", mountPoint, err)
-	}
-	err = t.s.Mounter().Mount(
-		bPart.Path, mountPoint, "",
-		[]string{"rw", fmt.Sprintf("subvol=%s", filepath.Join(btrfs.TopSubVol, volumePath))},
-	)
-	if err != nil {
-		return fmt.Errorf("mounting rw volume at '%s': %w", mountPoint, err)
-	}
-	t.cleanStack.Push(func() error { return t.s.Mounter().Unmount(mountPoint) })
+	return t.tukit.Abort(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
+}
+
+// updateFstab does nothing, there is no need to update fstab on tukit transactions.
+func (t tukitBackend) updateFstab(*Transaction) error {
 	return nil
 }
 
-// preparePartitions essentially prepares all the volumes and partitions to be mounted at the
-// expected locations of the new snapshot for the given in progress transaction.
-func (t *tukitT) preparePartitions(baseID int, trans *Transaction) error {
-	for _, part := range t.partitions {
-		if part.Role != deployment.System && part.MountPoint != "" {
-			err := t.mountPartition(part, filepath.Join(trans.Path, part.MountPoint))
-			if err != nil {
-				return err
-			}
-		}
+// fstabSnapshottedVol returns false as snapshotted volumes are not part of fstab on tukit transactions.
+func (t tukitBackend) fstabSnapshottedVol(*Transaction, deployment.RWVolume) (string, bool) {
+	return "", false
+}
 
-		for _, rwVol := range part.RWVolumes {
-			volumePath := filepath.Join(trans.Path, rwVol.Path)
-			err := vfs.MkdirAll(t.s.FS(), filepath.Dir(volumePath), vfs.DirPerm)
-			if err != nil {
-				return fmt.Errorf("creating subvolume path for '%s': %w", rwVol.Path, err)
-			}
-			if rwVol.Snapshotted {
-				if baseID > 0 {
-					trans.Merges[rwVol.Path] = &Merge{
-						Old:      filepath.Join("/", fmt.Sprintf(snapshotPathTmpl, baseID), fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path))),
-						Modified: filepath.Join(trans.Path, rwVol.Path, filepath.Base(rwVol.Path)+syncSuffix),
-						New:      filepath.Join(trans.Path, rwVol.Path),
-					}
-				}
-				continue
-			}
-			err = t.mountVol(part, rwVol.Path, volumePath)
-			if err != nil {
-				return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
-			}
-		}
+func (t tukitBackend) extraFstabLines() []fstab.Line {
+	return []fstab.Line{{
+		Device:     "/etc",
+		MountPoint: "/etc",
+		FileSystem: "none",
+		Options:    []string{"bind", "x-initrd.mount"},
+		DumpFreq:   0, FsckOrder: 0,
+	}}
+}
+
+func (t tukitBackend) syncExcludes(rwVol deployment.RWVolume, fullSync bool) []string {
+	if !fullSync {
+		return []string{rwVol.Path}
 	}
 	return nil
 }
