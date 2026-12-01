@@ -110,7 +110,10 @@ func SystemRelabel(ctx context.Context, s *sys.System, rootDir string, snapshott
 // root path. Runs the same logic as RelabelSystem method but running inside a chroot environment.
 func ChrootedSystemRelabel(ctx context.Context, s *sys.System, rootDir string, snapshotted []string, shared []string) error {
 	callback := func() error { return SystemRelabel(ctx, s, "/", snapshotted, shared) }
-	err := chroot.ChrootedCallback(s, rootDir, nil, callback, chroot.WithoutDefaultBinds())
+	err := chroot.ChrootedCallback(
+		s, rootDir, map[string]string{"/dev/null": "/dev/null"},
+		callback, chroot.WithoutDefaultBinds(),
+	)
 	if err != nil {
 		return fmt.Errorf("chrooted system relabel: %w", err)
 	}
@@ -136,7 +139,7 @@ func RefreshPolicy(ctx context.Context, s *sys.System, policyType string) error 
 // ChrootedRefreshPolicy runs RefreshPolicy for the specified policy in a chroot of the given
 // root path. The refresh is skipped if the store root is the default policy store
 // (/var/lib/selinux), or the custom store root has no active policy store.
-func ChrootedRefreshPolicy(ctx context.Context, s *sys.System, rootDir, policyType string) error {
+func ChrootedRefreshPolicy(ctx context.Context, s *sys.System, rootDir, policyType string) (err error) {
 	callback := func() error {
 		storeRoot, err := getStoreRoot(s)
 		if err != nil {
@@ -159,7 +162,11 @@ func ChrootedRefreshPolicy(ctx context.Context, s *sys.System, rootDir, policyTy
 
 		return RefreshPolicy(ctx, s, policyType)
 	}
-	err := chroot.ChrootedCallback(s, rootDir, nil, callback, chroot.WithoutDefaultBinds())
+
+	err = chroot.ChrootedCallback(
+		s, rootDir, map[string]string{"/dev/null": "/dev/null"},
+		callback, chroot.WithoutDefaultBinds(),
+	)
 	if err != nil {
 		return fmt.Errorf("chrooted policy refresh: %w", err)
 	}

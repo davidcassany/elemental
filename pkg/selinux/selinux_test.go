@@ -72,6 +72,9 @@ var _ = Describe("Selinux", Label("selinux"), func() {
 		)
 		Expect(err).NotTo(HaveOccurred())
 		root = "/some/root"
+		Expect(vfs.MkdirAll(fs, filepath.Join(root, "dev"), vfs.DirPerm)).To(Succeed())
+		Expect(vfs.MkdirAll(fs, "/dev", vfs.DirPerm)).To(Succeed())
+		Expect(fs.WriteFile("/dev/null", []byte{}, vfs.FilePerm)).To(Succeed())
 		Expect(vfs.MkdirAll(fs, root, vfs.DirPerm)).To(Succeed())
 		contextFile = filepath.Join(root, selinux.SelinuxTargetedContextFile)
 		Expect(vfs.MkdirAll(fs, filepath.Dir(contextFile), vfs.DirPerm)).To(Succeed())
@@ -160,6 +163,9 @@ var _ = Describe("Policy refresh", Label("selinux"), func() {
 			sys.WithFS(fs), sys.WithLogger(logger),
 			sys.WithSyscall(&sysmock.Syscall{}),
 		)
+		Expect(vfs.MkdirAll(fs, filepath.Join(root, "dev"), vfs.DirPerm)).To(Succeed())
+		Expect(vfs.MkdirAll(fs, "/dev", vfs.DirPerm)).To(Succeed())
+		Expect(fs.WriteFile("/dev/null", []byte{}, vfs.FilePerm)).To(Succeed())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(vfs.MkdirAll(fs, root, vfs.DirPerm)).To(Succeed())
 		Expect(vfs.MkdirAll(fs, etcStore+"/modules", 0o700)).To(Succeed())

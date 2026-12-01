@@ -61,12 +61,14 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 		runner = sysmock.NewRunner()
 		mounter = sysmock.NewMounter()
 		fs, cleanup, err = sysmock.TestFS(map[string]any{
-			"/dev/pts/empty":         []byte{},
-			"/proc/empty":            []byte{},
-			"/sys/empty":             []byte{},
-			"/snapshot/path/empty":   []byte{},
-			"/opt/overlaytree/empty": []byte{},
-			"/opt/config.sh":         []byte{},
+			"/dev/null":                []byte{},
+			"/dev/pts/empty":           []byte{},
+			"/proc/empty":              []byte{},
+			"/sys/empty":               []byte{},
+			"/snapshot/path/empty":     []byte{},
+			"/snapshot/path/dev/empty": []byte{},
+			"/opt/overlaytree/empty":   []byte{},
+			"/opt/config.sh":           []byte{},
 		})
 		Expect(err).ToNot(HaveOccurred())
 		s, err = sys.NewSystem(
