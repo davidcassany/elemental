@@ -19,7 +19,6 @@ package transaction
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -41,113 +40,127 @@ const (
 	maxSnapshots     = 8
 )
 
-type snapperContext struct {
+// btrfsContext is the configuration and the probed state of the host, shared by the transactioner
+// and all the transactions it starts.
+type btrfsContext struct {
 	ctx          context.Context
 	s            *sys.System
-	partitions   deployment.Partitions
-	cleanStack   *cleanstack.CleanStack
 	snap         *snapper.Snapper
 	maxSnapshots int
+
+	partitions   deployment.Partitions
+	hwPartitions block.PartitionList
+	rootDir      string
+	defaultID    int
+	activeID     int
 }
 
 // checkCancelled returns the given error if not nil, otherwise it returns the context error if any.
-func (sc snapperContext) checkCancelled(err error) error {
+func (bc *btrfsContext) checkCancelled(err error) error {
 	if err != nil {
 		return err
 	}
-	return sc.ctx.Err()
+	return bc.ctx.Err()
 }
 
-type snapperT struct {
-	snapperContext
-	defaultID    int
-	activeID     int
-	rootDir      string
-	hwPartitions block.PartitionList
-}
-
-func NewSnapper(ctx context.Context, s *sys.System) Interface {
-	sc := snapperContext{
+func newBtrfsContext(ctx context.Context, s *sys.System) *btrfsContext {
+	return &btrfsContext{
 		ctx:          ctx,
 		s:            s,
-		cleanStack:   cleanstack.NewCleanStack(),
 		snap:         snapper.New(s),
 		maxSnapshots: maxSnapshots,
 	}
+}
+
+// snapperT is a Transactioner for btrfs snapshot based transactions. The backend specific
+// logic is delegated to a btrfsBackend, which is created for each started transaction.
+type snapperT struct {
+	*btrfsContext
+}
+
+var _ Transactioner = (*snapperT)(nil)
+
+func NewSnapperT(ctx context.Context, s *sys.System) Transactioner {
 	return &snapperT{
-		snapperContext: sc,
+		btrfsContext: newBtrfsContext(ctx, s),
 	}
 }
 
-// Init checks initial snapshotter configuration and sets it if needed
-func (sn *snapperT) Init(d deployment.Deployment) (uh UpgradeHelper, err error) {
-	defer func() { err = sn.checkCancelled(err) }()
-
+// init checks initial snapshotter configuration and sets it if needed
+func (sn *snapperT) init(d *deployment.Deployment) (err error) {
 	for _, disk := range d.Disks {
 		sn.partitions = append(sn.partitions, disk.Partitions...)
 	}
 
 	if ok, err := sn.isInitiated(d); ok {
-		return sn.snapperContext, nil
+		return nil
 	} else if err != nil {
-		return nil, fmt.Errorf("determining snapshots state: %w", err)
+		return fmt.Errorf("determining snapshots state: %w", err)
 	}
 	err = sn.snap.InitRootVolumes(sn.rootDir)
 	if err != nil {
-		return nil, fmt.Errorf("initializing root snapper volumes: %w", err)
+		return fmt.Errorf("initializing root snapper volumes: %w", err)
 	}
-	return sn.snapperContext, nil
+	return nil
 }
 
 // Start starts a transaction for this snapper instance and returns the work in progress transaction object.
-func (sn snapperT) Start() (trans *Transaction, err error) {
+func (sn *snapperT) Start(d *deployment.Deployment) (trans Transaction, err error) {
 	defer func() { err = sn.checkCancelled(err) }()
 
-	sn.s.Logger().Info("Starting a btrfs snapshotter transaction")
+	sn.s.Logger().Info("Starting a btrfs transaction")
 
-	if len(sn.hwPartitions) == 0 {
-		return nil, fmt.Errorf("uninitialized snapshotter")
+	err = sn.init(d)
+	if err != nil {
+		return nil, err
+	}
+
+	tr := &snapperTrans{
+		btrfsContext: sn.btrfsContext,
+		merges:       map[string]*Merge{},
+		cleanStack:   cleanstack.NewCleanStack(),
+		status:       started,
 	}
 
 	sn.s.Logger().Info("Creating new snapshot")
-	trans, err = sn.createNewSnapshot(sn.defaultID)
+	tr.id, tr.path, err = sn.createSnapshot(sn.defaultID)
 	if err != nil {
 		return nil, fmt.Errorf("creating new snapshot: %w", err)
 	}
 
 	sn.s.Logger().Info("Setting RW subvolumes")
-	err = sn.preparePartitions(sn.defaultID, trans)
+	err = tr.preparePartitions(sn.defaultID)
 	if err != nil {
 		err = fmt.Errorf("preparing partitions: %w", err)
-		return trans, sn.Rollback(trans, err)
+		return trans, tr.Rollback(err)
 	}
 
-	return trans, nil
+	return tr, nil
 }
 
-// Commit closes the current transaction (fstab update, SELinux relabel, set snapshot as RO, ...)
-func (sn snapperT) Commit(trans *Transaction, cleanup func() error) (err error) {
+// Commit closes the current transaction
+func (sn *snapperTrans) Commit(cleanup func() error) (err error) {
 	defer func() { err = sn.checkCancelled(err) }()
 
-	if trans.status != started {
-		return fmt.Errorf("transaction '%d' is not started", trans.ID)
+	if sn.status != started {
+		return fmt.Errorf("transaction '%d' is not started", sn.id)
 	}
 	sn.s.Logger().Info("Committing transaction")
 
 	sn.s.Logger().Info("Creating post-transaction snapshots")
-	err = sn.createPostSnapshots(trans.Path)
+	err = sn.createPostSnapshots(sn.path)
 	if err != nil {
 		return fmt.Errorf("creating post transaction snapshots: %w", err)
 	}
 
 	sn.s.Logger().Info("Setting new default snapshot")
-	err = sn.snap.SetDefault(trans.Path, trans.ID, map[string]string{updateProgress: ""})
+	err = sn.snap.SetDefault(sn.path, sn.id, map[string]string{updateProgress: ""})
 	if err != nil {
 		return fmt.Errorf("setting new default snapshot: %w", err)
 	}
 	// Default snapshot is already set, hence from now on the transaction can't be rolledback
 	// anymore.
-	trans.status = committed
+	sn.status = committed
 	if cleanup != nil {
 		sn.cleanStack.Push(cleanup)
 	}
@@ -164,21 +177,21 @@ func (sn snapperT) Commit(trans *Transaction, cleanup func() error) (err error) 
 
 // Rollback closes the given in progress transaction by deleting the
 // associated resources. This is a cleanup method in case occurs during a transaction.
-func (sn snapperT) Rollback(trans *Transaction, e error) (err error) {
-	if trans.status == committed {
+func (sn *snapperTrans) Rollback(e error) (err error) {
+	if sn.status == committed {
 		sn.s.Logger().Warn("cannot rollback a committed transaction")
 		return e
 	}
 	sn.s.Logger().Error("Closing transaction due to a failure: %v", e)
 	err = sn.cleanStack.Cleanup(e)
-	err = errors.Join(err, sn.snap.DeleteByPath(trans.Path))
-	trans.status = failed
+	err = errors.Join(err, sn.snap.DeleteByPath(sn.path))
+	sn.status = failed
 	return err
 }
 
-// isInitiatied checks if the current snapper instance is already initiated.
+// isInitiatied checks if the current snapperT instance is already initiated.
 // Does nothing if it is already initiated or initiates it if it is not.
-func (sn *snapperT) isInitiated(d deployment.Deployment) (bool, error) {
+func (sn *snapperT) isInitiated(d *deployment.Deployment) (bool, error) {
 	if sn.defaultID > 0 {
 		return true, nil
 	}
@@ -191,9 +204,10 @@ func (sn *snapperT) isInitiated(d deployment.Deployment) (bool, error) {
 
 // probe analyses the current host and finds the current system partition and
 // the root of the current snapshot.
-func (sn *snapperT) probe(d deployment.Deployment) (err error) {
-	blockDev := lsblk.NewLsDevice(sn.s)
-	sn.hwPartitions, err = blockDev.GetAllPartitions()
+func (bc *btrfsContext) probe(d *deployment.Deployment) (err error) {
+	bc.rootDir, bc.defaultID, bc.activeID = "", 0, 0
+	blockDev := lsblk.NewLsDevice(bc.s)
+	bc.hwPartitions, err = blockDev.GetAllPartitions()
 	if err != nil {
 		return fmt.Errorf("probing host partitions: %w", err)
 	}
@@ -203,12 +217,12 @@ func (sn *snapperT) probe(d deployment.Deployment) (err error) {
 		return fmt.Errorf("no system partition defined in deployment")
 	}
 
-	part := sn.hwPartitions.GetByUUIDNameOrLabel(sysPart.UUID, sysPart.Role.String(), sysPart.Label)
+	part := bc.hwPartitions.GetByUUIDNameOrLabel(sysPart.UUID, sysPart.Role.String(), sysPart.Label)
 	if part == nil {
 		return fmt.Errorf("system partition not found: %+v", sysPart)
 	}
 
-	mountPoints, err := sn.s.Mounter().GetMountPoints(part.Path)
+	mountPoints, err := bc.s.Mounter().GetMountPoints(part.Path)
 	if err != nil {
 		return fmt.Errorf("getting mount points: %w", err)
 	} else if len(mountPoints) == 0 {
@@ -219,28 +233,28 @@ func (sn *snapperT) probe(d deployment.Deployment) (err error) {
 	for _, mnt := range mountPoints {
 		for _, opt := range mnt.Opts {
 			if r.Match([]byte(opt)) {
-				sn.rootDir = mnt.Path
+				bc.rootDir = mnt.Path
 			}
 		}
 	}
 
-	if sn.rootDir != "" {
-		snaps, err := sn.snap.ListSnapshots(sn.rootDir, "root")
+	if bc.rootDir != "" {
+		snaps, err := bc.snap.ListSnapshots(bc.rootDir, "root")
 		if err != nil {
 			return fmt.Errorf("listing snapshots: %w", err)
 		}
-		sn.defaultID = snaps.GetDefault()
-		sn.activeID = snaps.GetActive()
+		bc.defaultID = snaps.GetDefault()
+		bc.activeID = snaps.GetActive()
 	} else {
 		// Assume a freshly formatted partition
 		// setting root over top level volume
-		sn.rootDir = filepath.Join(mountPoints[0].Path, btrfs.TopSubVol)
+		bc.rootDir = filepath.Join(mountPoints[0].Path, btrfs.TopSubVol)
 	}
 
 	return nil
 }
 
-func (sn snapperT) GetActiveSnapshotIDs() ([]int, error) {
+func (sn *snapperTrans) GetActiveSnapshotIDs() ([]int, error) {
 	snaps, err := sn.snap.ListSnapshots(sn.rootDir, "root")
 	if err != nil {
 		return nil, fmt.Errorf("listing snapshots: %w", err)
@@ -257,7 +271,7 @@ func (sn snapperT) GetActiveSnapshotIDs() ([]int, error) {
 
 // mountPartition mounts the given partition to the given mount point. In addition it also
 // sets the umount cleanup task.
-func (sn snapperT) mountPartition(part *deployment.Partition, mountPoint string) error {
+func (sn *snapperTrans) mountPartition(part *deployment.Partition, mountPoint string) error {
 	err := vfs.MkdirAll(sn.s.FS(), mountPoint, vfs.DirPerm)
 	if err != nil {
 		return fmt.Errorf("creating partition mountpoint path '%s': %w", mountPoint, err)
@@ -276,7 +290,7 @@ func (sn snapperT) mountPartition(part *deployment.Partition, mountPoint string)
 
 // mountPartitionToTempDir mounts the given partition to a temporary directory. In addition
 // it also sets the umount cleanup task and the temporary directory removal task.
-func (sn snapperT) mountPartitionToTempDir(part *deployment.Partition) (string, error) {
+func (sn *snapperTrans) mountPartitionToTempDir(part *deployment.Partition) (string, error) {
 	mountPoint, err := vfs.TempDir(sn.s.FS(), "", "elemental_"+part.Role.String())
 	if err != nil {
 		return "", fmt.Errorf("creating a temporary directory: %w", err)
@@ -293,7 +307,7 @@ func (sn snapperT) mountPartitionToTempDir(part *deployment.Partition) (string, 
 
 // mountVol mounts the given volume from the given partition. In addition it also sets
 // the umount cleanup task.
-func (sn snapperT) mountVol(part *deployment.Partition, volumePath, mountPoint string) error {
+func (sn *snapperTrans) mountVol(part *deployment.Partition, volumePath, mountPoint string) error {
 	bPart := sn.hwPartitions.GetByUUID(part.UUID)
 	if bPart == nil {
 		return fmt.Errorf("partition '%s' not found", part.UUID)
@@ -315,7 +329,7 @@ func (sn snapperT) mountVol(part *deployment.Partition, volumePath, mountPoint s
 
 // createSnapshottedVolWithMerge creates a new snapshotted rw volume with all the associated snapshots required
 // for a 3 way merge process. It returns a new Merge struct.
-func (sn snapperT) createSnapshottedVolWithMerge(root string, target string, rwVol deployment.RWVolume) (*Merge, error) {
+func (sn *snapperTrans) createSnapshottedVolWithMerge(root string, target string, rwVol deployment.RWVolume) (*Merge, error) {
 	snaps, err := sn.snap.ListSnapshots(root, snapper.ConfigName(rwVol.Path))
 	if err != nil {
 		return nil, fmt.Errorf("listing snapshots for rw volume '%s': %w", rwVol.Path, err)
@@ -344,7 +358,7 @@ func (sn snapperT) createSnapshottedVolWithMerge(root string, target string, rwV
 
 // createSnapshottedVol creates a new snapshotted rw volume, if there is a base snapshot as reference it creates
 // a mergeable volume and if no base snapshot is defined (e.g. install time) it just creates a new volume.
-func (sn snapperT) createSnapshottedVol(baseID int, rwVol deployment.RWVolume, path string, basePath string) (*Merge, error) {
+func (sn *snapperTrans) createSnapshottedVol(baseID int, rwVol deployment.RWVolume, path string, basePath string) (*Merge, error) {
 	fullVolPath := filepath.Join(path, rwVol.Path)
 	err := sn.s.FS().RemoveAll(fullVolPath)
 	if err != nil {
@@ -366,7 +380,7 @@ func (sn snapperT) createSnapshottedVol(baseID int, rwVol deployment.RWVolume, p
 
 // createPostSnapshots creates post transaction snapshots of RW volumes. These are the snapshots which include
 // the changes applied by the transaction close hook callback.
-func (sn snapperT) createPostSnapshots(root string) (err error) {
+func (sn *snapperTrans) createPostSnapshots(root string) (err error) {
 	for _, rwVol := range sn.partitions.GetSnapshottedVolumes() {
 		_, err = sn.snap.CreateSnapshot(
 			root, snapper.ConfigName(rwVol.Path), 0, false,
@@ -382,29 +396,29 @@ func (sn snapperT) createPostSnapshots(root string) (err error) {
 
 // preparePartitions essentially prepares all the volumes and partitions to be mounted at the
 // expected locations of the new snapshot for the given in progress transaction.
-func (sn snapperT) preparePartitions(baseID int, trans *Transaction) error {
+func (sn *snapperTrans) preparePartitions(baseID int) error {
 	for _, part := range sn.partitions {
 		if part.Role != deployment.System && part.MountPoint != "" {
-			err := sn.mountPartition(part, filepath.Join(trans.Path, part.MountPoint))
+			err := sn.mountPartition(part, filepath.Join(sn.path, part.MountPoint))
 			if err != nil {
 				return err
 			}
 		}
 		for _, rwVol := range part.RWVolumes {
-			volumePath := filepath.Join(trans.Path, rwVol.Path)
+			volumePath := filepath.Join(sn.path, rwVol.Path)
 			err := vfs.MkdirAll(sn.s.FS(), filepath.Dir(volumePath), vfs.DirPerm)
 			if err != nil {
 				return fmt.Errorf("creating snapshotted subvolume path for '%s': %w", rwVol.Path, err)
 			}
 			if rwVol.Snapshotted {
-				rootPath := trans.Path
+				rootPath := sn.path
 				basePath := filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, baseID))
 				if part.Role != deployment.System {
 					tmpDir, err := sn.mountPartitionToTempDir(part)
 					if err != nil {
 						return fmt.Errorf("mounting partition '%s' to temp dir: %w", part.UUID, err)
 					}
-					rootPath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, trans.ID))
+					rootPath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, sn.id))
 					basePath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, baseID))
 				}
 				sn.s.Logger().Debug("Creating snapshotted subvolume for '%s'", rwVol.Path)
@@ -413,10 +427,10 @@ func (sn snapperT) preparePartitions(baseID int, trans *Transaction) error {
 					return fmt.Errorf("creating snapshotted subvolume '%s': %w", rwVol.Path, err)
 				}
 				if merge != nil {
-					trans.Merges[rwVol.Path] = merge
+					sn.merges[rwVol.Path] = merge
 				}
 				if part.Role != deployment.System {
-					err = sn.mountVol(part, filepath.Join(fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path), volumePath)
+					err = sn.mountVol(part, filepath.Join(fmt.Sprintf(snapshotPathTmpl, sn.ID()), rwVol.Path), volumePath)
 					if err != nil {
 						return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
 					}
@@ -432,32 +446,19 @@ func (sn snapperT) preparePartitions(baseID int, trans *Transaction) error {
 	return nil
 }
 
-// createNewSnapshot creates a new snapshot based on the given baseID. In case basedID == 0, this method
-// assumes it will be creating the first snapshot.
-func (sn snapperT) createNewSnapshot(baseID int) (*Transaction, error) {
+// createSnapshot creates a new snapshot to start a transaction with it
+func (sn *snapperT) createSnapshot(baseID int) (int, string, error) {
 	var newID int
-	var path string
 	var err error
 
 	if baseID == 0 {
 		newID, err = sn.snap.FirstRootSnapshot(sn.rootDir, map[string]string{updateProgress: "yes"})
-		if err != nil {
-			return nil, err
-		}
-		path = filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, newID))
 	} else {
 		desc := fmt.Sprintf("snapshot created from parent snapshot %d", baseID)
 		newID, err = sn.snap.CreateSnapshot(sn.rootDir, "", baseID, true, desc, map[string]string{updateProgress: "yes"})
-		if err != nil {
-			return nil, err
-		}
-		path = filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, newID))
 	}
-
-	return &Transaction{
-		ID:     newID,
-		Path:   path,
-		Merges: map[string]*Merge{},
-		status: started,
-	}, nil
+	if err != nil {
+		return 0, "", err
+	}
+	return newID, filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, newID)), nil
 }
