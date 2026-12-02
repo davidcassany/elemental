@@ -189,14 +189,11 @@ var runner *sysmock.Runner
 var mount *sysmock.Mounter
 var ctx context.Context
 var cancel func()
-var sn transaction.Interface
+var sn transaction.Transactioner
 var d *deployment.Deployment
 var sideEffects map[string]func(...string) ([]byte, error)
 var imgsrc *deployment.ImageSource
 var logBuf *bytes.Buffer
-
-// var trans *transaction.Transaction
-// var upgradeH transaction.UpgradeHelper
 var syscall sys.Syscall
 
 func snapperContextMock() {
@@ -246,45 +243,29 @@ func snapperContextMock() {
 	imgsrc = deployment.NewDirSrc("/image/mounted")
 }
 
-func initSnapperInstall(root string) transaction.UpgradeHelper {
+// initSnapperInstall prepares the host mocks and the transactioner for an install
+// transaction. The host is probed lazily when the transaction starts.
+func initSnapperInstall(root string) {
 	By("initiate snapper transactioner")
 	mount.Mount("/dev/sda2", root, "", []string{"subvol=@"})
 	sideEffects["lsblk"] = func(args ...string) ([]byte, error) {
 		return []byte(lsblkJson), nil
 	}
-	sn = transaction.NewSnapper(ctx, s)
-	upgradeH, err := sn.Init(*d)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(runner.CmdsMatch([][]string{
-		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
-		{"/usr/lib/snapper/installation-helper", "--root-prefix", "/some/root"},
-	})).To(Succeed())
-	return upgradeH
+	sn = transaction.NewBtrfsT(ctx, s)
 }
 
-func initSnapperUpgrade(root string) transaction.UpgradeHelper {
+// initSnapperUpgrade prepares the host mocks and the transactioner for an upgrade
+// transaction. The host is probed lazily when the transaction starts.
+func initSnapperUpgrade(root string) {
 	By("initiate snapper transactioner")
-	sideEffects["snapper"] = func(args ...string) ([]byte, error) {
-		if slices.Contains(args, "list") && slices.Contains(args, "root") {
-			return []byte(upgradeSnapList), nil
-		}
-		return runner.ReturnValue, runner.ReturnError
-	}
 	mount.Mount("/dev/sda2", root, "", []string{"ro", "subvol=@/.snapshots/4/snapshot"})
 	sideEffects["lsblk"] = func(args ...string) ([]byte, error) {
 		return []byte(lsblkJson), nil
 	}
-	sn = transaction.NewSnapper(ctx, s)
-	upgradeH, err := sn.Init(*d)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(runner.CmdsMatch([][]string{
-		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
-		{"snapper", "--no-dbus", "-c", "root", "--jsonout", "list"},
-	})).To(Succeed())
-	return upgradeH
+	sn = transaction.NewBtrfsT(ctx, s)
 }
 
-func startInstallTransaction() *transaction.Transaction {
+func startInstallTransaction() transaction.Transaction {
 	By("starting a transaction")
 
 	sideEffects["snapper"] = func(args ...string) ([]byte, error) {
@@ -296,12 +277,13 @@ func startInstallTransaction() *transaction.Transaction {
 		return runner.ReturnValue, runner.ReturnError
 	}
 
-	trans, err := sn.Start()
+	trans, err := sn.Start(d)
 
 	Expect(err).NotTo(HaveOccurred())
-	Expect(trans.ID).To(Equal(1))
-	Expect(len(trans.Merges)).To(Equal(0))
+	Expect(trans.ID()).To(Equal(1))
 	Expect(runner.MatchMilestones([][]string{
+		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
+		{"/usr/lib/snapper/installation-helper", "--root-prefix", "/some/root"},
 		{"btrfs", "subvolume", "create"},
 		{"btrfs", "subvolume", "create"},
 	})).To(Succeed())
@@ -310,12 +292,15 @@ func startInstallTransaction() *transaction.Transaction {
 	return trans
 }
 
-func startUpgradeTransaction() *transaction.Transaction {
+func startUpgradeTransaction() transaction.Transaction {
 	By("starting a transaction")
 
 	sideEffects["snapper"] = func(args ...string) ([]byte, error) {
 		if slices.Contains(args, "create") {
 			return []byte("5\n"), nil
+		}
+		if slices.Contains(args, "root") && slices.Contains(args, "list") {
+			return []byte(upgradeSnapList), nil
 		}
 		if slices.Contains(args, "etc") && slices.Contains(args, "list") {
 			return []byte(etcSnaps), nil
@@ -326,11 +311,12 @@ func startUpgradeTransaction() *transaction.Transaction {
 		return runner.ReturnValue, runner.ReturnError
 	}
 
-	trans, err := sn.Start()
+	trans, err := sn.Start(d)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(trans.ID).To(Equal(5))
-	Expect(len(trans.Merges)).To(Equal(2))
+	Expect(trans.ID()).To(Equal(5))
 	Expect(runner.MatchMilestones([][]string{
+		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
+		{"snapper", "--no-dbus", "-c", "root", "--jsonout", "list"},
 		{"snapper", "--no-dbus", "--root", "/.snapshots/4/snapshot", "-c", "etc", "--jsonout", "list"},
 		{"btrfs", "subvolume", "snapshot"},
 		{"snapper", "--no-dbus", "--root", "/tmp/elemental_generic/.snapshots/4/snapshot", "-c", "home", "--jsonout", "list"},
