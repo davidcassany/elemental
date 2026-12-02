@@ -27,31 +27,31 @@ import (
 const mergeTool = "/usr/libexec/transactional-update-sync-etc-state"
 
 // mergeVolumes creates the stock snapshots of snapshotted volumes and merges them using the tukit merge tool.
-func (tc tukitBackend) mergeVolumes(trans *Transaction) error {
-	err := tc.createStockSnapshot(trans)
+func (tc tukitBackend) mergeVolumes() error {
+	err := tc.createStockSnapshot()
 	if err != nil {
 		return fmt.Errorf("creating stock contents snapshot: %w", err)
 	}
 
 	tc.s.Logger().Info("Configure snapper")
-	err = tc.configureSnapperRoot(trans)
+	err = tc.configureSnapperRoot()
 	if err != nil {
 		return fmt.Errorf("configuring snapper: %w", err)
 	}
 
-	err = tc.merge(trans)
+	err = tc.merge()
 	if err != nil {
-		return fmt.Errorf("merging transaction %d: %w", trans.ID, err)
+		return fmt.Errorf("merging transaction %d: %w", tc.id, err)
 	}
 
 	return nil
 }
 
-func (tc tukitBackend) createStockSnapshot(trans *Transaction) error {
+func (tc tukitBackend) createStockSnapshot() error {
 	var err error
 	for _, rwVol := range tc.partitions.GetSnapshottedVolumes() {
-		base := filepath.Join(trans.Path, rwVol.Path)
-		snapshot := filepath.Join(trans.Path, fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path)))
+		base := filepath.Join(tc.path, rwVol.Path)
+		snapshot := filepath.Join(tc.path, fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path)))
 
 		err = tc.s.FS().RemoveAll(snapshot)
 		if err != nil {
@@ -70,8 +70,8 @@ func (tc tukitBackend) createStockSnapshot(trans *Transaction) error {
 	return nil
 }
 
-func (tc tukitBackend) merge(trans *Transaction) error {
-	for path, merge := range trans.Merges {
+func (tc tukitBackend) merge() error {
+	for path, merge := range tc.merges {
 		if merge == nil {
 			tc.s.Logger().Warn("ignoring invalid merge for %q", path)
 			continue
@@ -80,7 +80,7 @@ func (tc tukitBackend) merge(trans *Transaction) error {
 		if err != nil {
 			return fmt.Errorf("merging %q:\n%q\n%w", path, out, err)
 		}
-		//TODO cleanup transactional-update.comparewith
+		// TODO cleanup transactional-update.comparewith
 	}
 	return nil
 }

@@ -38,10 +38,10 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 	Describe("running install transaction", func() {
 		BeforeEach(func() {
 			root = "/some/root"
-			_ = initSnapperInstall(root)
+			initSnapperInstall(root)
 		})
 		Describe("transaction started", func() {
-			var trans *transaction.Transaction
+			var trans transaction.Transaction
 			BeforeEach(func() {
 				trans = startInstallTransaction()
 			})
@@ -55,7 +55,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 					}
 					return runner.ReturnValue, runner.ReturnError
 				}
-				Expect(sn.Commit(trans, nil)).To(Succeed())
+				Expect(trans.Commit(nil)).To(Succeed())
 				Expect(runner.MatchMilestones([][]string{
 					{"snapper", "--no-dbus", "--root", "/some/root/@/.snapshots/1/snapshot", "modify", "--default"},
 				})).To(Succeed())
@@ -73,7 +73,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 					}
 					return runner.ReturnValue, runner.ReturnError
 				}
-				Expect(sn.Commit(trans, commitCallback)).To(MatchError(ContainSubstring("commit callback failed")))
+				Expect(trans.Commit(commitCallback)).To(MatchError(ContainSubstring("commit callback failed")))
 			})
 			It("commits a transaction with error if context is cancelled", func() {
 				sideEffects["snapper"] = func(args ...string) ([]byte, error) {
@@ -86,7 +86,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 					return runner.ReturnValue, runner.ReturnError
 				}
 				cancel()
-				err := sn.Commit(trans, nil)
+				err := trans.Commit(nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err).To(MatchError("context canceled"))
 				Expect(runner.MatchMilestones([][]string{
@@ -103,15 +103,15 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 					}
 					return runner.ReturnValue, runner.ReturnError
 				}
-				err = sn.Commit(trans, nil)
+				err = trans.Commit(nil)
 				Expect(err).To(HaveOccurred())
 				Expect(err).To(MatchError("setting new default snapshot: failed setting default"))
 			})
 			It("fails to commit a non started transaction", func() {
-				trans = &transaction.Transaction{ID: 4}
-				err := sn.Commit(trans, nil)
+				Expect(trans.Rollback(fmt.Errorf("aborted"))).To(HaveOccurred())
+				err := trans.Commit(nil)
 				Expect(err).To(HaveOccurred())
-				Expect(err).To(MatchError("transaction '4' is not started"))
+				Expect(err).To(MatchError("transaction '1' is not started"))
 			})
 		})
 		It("returns error if context is cancelled", func() {
@@ -122,7 +122,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 				return runner.ReturnValue, runner.ReturnError
 			}
 			cancel()
-			_, err = sn.Start()
+			_, err = sn.Start(*d)
 
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(MatchError("context canceled"))
@@ -138,7 +138,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 				}
 				return runner.ReturnValue, runner.ReturnError
 			}
-			_, err = sn.Start()
+			_, err = sn.Start(*d)
 
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("preparing partitions: creating snapshotted subvolume '/etc': creating subvolume"))
@@ -151,10 +151,10 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 		})
 	})
 	Describe("running upgrade transaction", func() {
-		var trans *transaction.Transaction
+		var trans transaction.Transaction
 		BeforeEach(func() {
 			root = "/"
-			_ = initSnapperUpgrade(root)
+			initSnapperUpgrade(root)
 		})
 		Describe("starts an upgrade transaction", func() {
 			BeforeEach(func() {
@@ -172,7 +172,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 					}
 					return runner.ReturnValue, runner.ReturnError
 				}
-				Expect(sn.Commit(trans, nil)).To(Succeed())
+				Expect(trans.Commit(nil)).To(Succeed())
 				Expect(runner.MatchMilestones([][]string{
 					{"snapper", "--no-dbus", "--root", "/.snapshots/5/snapshot", "modify", "--default"},
 				})).To(Succeed())
@@ -183,9 +183,9 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 				if slices.Contains(args, "create") {
 					return []byte("5\n"), nil
 				}
-				return runner.ReturnValue, runner.ReturnError
+				return rootSnapList(args...)
 			}
-			trans, err = sn.Start()
+			trans, err = sn.Start(*d)
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(MatchError("preparing partitions: creating snapshotted subvolume '/etc': " +
 				"creating volume with merge: listing snapshots for rw volume '/etc': " +
@@ -201,7 +201,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 			return []byte(lsblkJson), nil
 		}
 		sn = transaction.NewSnapper(ctx, s)
-		_, err = sn.Init(*d)
+		_, err = sn.Start(*d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("determining snapshots state: listing snapshots: " +
 			"unmarshalling snapshots: unexpected end of JSON input"))
@@ -212,7 +212,7 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 	})
 	It("fails to init snapper transactioner if it does not detect partitions", func() {
 		sn = transaction.NewSnapper(ctx, s)
-		_, err = sn.Init(*d)
+		_, err = sn.Start(*d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("determining snapshots state: probing host partitions: unexpected end of JSON input"))
 		Expect(runner.CmdsMatch([][]string{{
@@ -225,11 +225,17 @@ var _ = Describe("SnapperTransaction", Label("transaction"), func() {
 			return []byte(lsblkJson), nil
 		}
 		sn = transaction.NewSnapper(ctx, s)
+		sideEffects["snapper"] = func(args ...string) ([]byte, error) {
+			if slices.Contains(args, "create") {
+				return []byte("1\n"), nil
+			}
+			return runner.ReturnValue, runner.ReturnError
+		}
 		cancel()
-		_, err = sn.Init(*d)
+		_, err = sn.Start(*d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("context canceled"))
-		Expect(runner.CmdsMatch([][]string{
+		Expect(runner.MatchMilestones([][]string{
 			{"lsblk", "-p", "-b", "-n", "-J", "--output"},
 			{"/usr/lib/snapper/installation-helper", "--root-prefix", "/some/root"},
 		})).To(Succeed())

@@ -67,7 +67,7 @@ func Upgrade(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	snapshotter, err := transaction.New(ctx, s, d, d.Snapshotter.Name)
+	snapshotter, err := transaction.New(ctx, s, d.Snapshotter.Name)
 	if err != nil {
 		return fmt.Errorf("parsing snapshotter config: %w", err)
 	}

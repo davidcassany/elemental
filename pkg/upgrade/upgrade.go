@@ -49,16 +49,10 @@ type Option func(*Upgrader)
 type Upgrader struct {
 	ctx        context.Context
 	s          *sys.System
-	t          transaction.Interface
+	t          transaction.Transactioner
 	bm         *firmware.EfiBootManager
 	b          bootloader.Bootloader
 	unpackOpts []unpack.Opt
-}
-
-func WithTransaction(t transaction.Interface) Option {
-	return func(u *Upgrader) {
-		u.t = t
-	}
 }
 
 func WithBootManager(bm *firmware.EfiBootManager) Option {
@@ -73,7 +67,7 @@ func WithBootloader(b bootloader.Bootloader) Option {
 	}
 }
 
-func WithSnapshotter(s transaction.Interface) Option {
+func WithSnapshotter(s transaction.Transactioner) Option {
 	return func(u *Upgrader) {
 		u.t = s
 	}
@@ -107,65 +101,58 @@ func (u Upgrader) Upgrade(d *deployment.Deployment) (err error) {
 	cleanup := cleanstack.NewCleanStack()
 	defer func() { err = cleanup.Cleanup(err) }()
 
-	var uh transaction.UpgradeHelper
-
 	esp := d.GetEfiPartition()
 	if esp == nil {
 		return fmt.Errorf("no %s partition defined in deployment", deployment.EfiLabel)
 	}
 
-	uh, err = u.t.Init(*d)
-	if err != nil {
-		return fmt.Errorf("initializing transaction: %w", err)
-	}
-
-	trans, err := u.t.Start()
+	trans, err := u.t.Start(*d)
 	if err != nil {
 		return fmt.Errorf("starting transaction: %w", err)
 	}
-	cleanup.PushErrorOnly(func() error { return u.t.Rollback(trans, err) })
+	cleanup.PushErrorOnly(func() error { return trans.Rollback(err) })
 
-	err = uh.SyncImageContent(d.SourceOS, trans, u.unpackOpts...)
+	err = trans.SyncImageContent(d.SourceOS, u.unpackOpts...)
 	if err != nil {
 		return fmt.Errorf("syncing OS image content: %w", err)
 	}
 
-	err = uh.Merge(trans)
+	err = trans.Merge()
 	if err != nil {
 		return fmt.Errorf("merging RW volumes: %w", err)
 	}
 
-	err = uh.UpdateFstab(trans)
+	err = trans.UpdateFstab()
 	if err != nil {
 		return fmt.Errorf("updating fstab: %w", err)
 	}
 
 	if d.IsFipsEnabled() {
-		err = fips.ChrootedEnable(u.ctx, u.s, trans.Path)
+		err = fips.ChrootedEnable(u.ctx, u.s, trans.Path())
 		if err != nil {
 			return fmt.Errorf("enabling FIPS: %w", err)
 		}
 	}
 
-	err = selinux.ChrootedRefreshPolicy(u.ctx, u.s, trans.Path, selinux.SelinuxTargetedPolicyType)
+	err = selinux.ChrootedRefreshPolicy(u.ctx, u.s, trans.Path(), selinux.SelinuxTargetedPolicyType)
 	if err != nil {
 		return fmt.Errorf("refreshing SE Linux policy: %w", err)
 	}
 
 	shared, snapshotted := parsePersistentPaths(d)
-	err = selinux.ChrootedSystemRelabel(u.ctx, u.s, trans.Path, snapshotted, shared)
+	err = selinux.ChrootedSystemRelabel(u.ctx, u.s, trans.Path(), snapshotted, shared)
 	if err != nil {
-		return fmt.Errorf("relabelling snapshot path '%s': %w", trans.Path, err)
+		return fmt.Errorf("relabelling snapshot path '%s': %w", trans.Path(), err)
 	}
 
-	err = d.WriteDeploymentFile(u.s, trans.Path)
+	err = d.WriteDeploymentFile(u.s, trans.Path())
 	if err != nil {
 		return fmt.Errorf("writing deployment file: %w", err)
 	}
 
-	err = uh.Lock(trans)
+	err = trans.Lock()
 	if err != nil {
-		return fmt.Errorf("locking transaction '%d': %w", trans.ID, err)
+		return fmt.Errorf("locking transaction '%d': %w", trans.ID(), err)
 	}
 
 	if d.OverlayTree != nil && !d.OverlayTree.IsEmpty() {
@@ -175,14 +162,14 @@ func (u Upgrader) Upgrade(d *deployment.Deployment) (err error) {
 		if err != nil {
 			return fmt.Errorf("initializing unpacker: %w", err)
 		}
-		_, err = unpacker.Unpack(u.ctx, trans.Path)
+		_, err = unpacker.Unpack(u.ctx, trans.Path())
 		if err != nil {
 			return fmt.Errorf("unpacking overlay tree: %w", err)
 		}
 	}
 
 	if d.CfgScript != "" {
-		err = u.configHook(d.CfgScript, trans.Path)
+		err = u.configHook(d.CfgScript, trans.Path())
 		if err != nil {
 			return fmt.Errorf("executing configuration hook: %w", err)
 		}
@@ -195,18 +182,18 @@ func (u Upgrader) Upgrade(d *deployment.Deployment) (err error) {
 		initrdExts = d.BootConfig.InitrdExtensions
 	}
 
-	kernelCmdline := strings.TrimSpace(fmt.Sprintf("%s %s %s", d.BaseKernelCmdline(), uh.GenerateKernelCmdline(trans), cmdline))
+	kernelCmdline := strings.TrimSpace(fmt.Sprintf("%s %s %s", d.BaseKernelCmdline(), trans.KernelCmdline(), cmdline))
 	recKernelCmdline := ""
 	if d.GetRecoveryPartition() != nil {
 		recKernelCmdline = strings.TrimSpace(fmt.Sprintf("%s %s", d.RecoveryKernelCmdline(), d.Installer.KernelCmdline))
 	}
 
-	espDir := filepath.Join(trans.Path, esp.MountPoint)
+	espDir := filepath.Join(trans.Path(), esp.MountPoint)
 	err = u.b.Install(bootloader.InstallCtx{
-		RootDir:          trans.Path,
+		RootDir:          trans.Path(),
 		Target:           espDir,
 		ESPLabel:         esp.Label,
-		EntryID:          strconv.Itoa(trans.ID),
+		EntryID:          strconv.Itoa(trans.ID()),
 		KernelCmdline:    kernelCmdline,
 		RecKernelCmdline: recKernelCmdline,
 		InitrdExtensions: initrdExts,
@@ -223,15 +210,15 @@ func (u Upgrader) Upgrade(d *deployment.Deployment) (err error) {
 	}
 
 	commitCleanup := func() error {
-		snapshots, err := u.t.GetActiveSnapshotIDs()
+		snapshots, err := trans.ActiveSnapshotIDs()
 		if err != nil {
 			return fmt.Errorf("get active snapshots: %w", err)
 		}
 
-		return u.b.Prune(trans.Path, filepath.Join(trans.Path, esp.MountPoint), snapshots)
+		return u.b.Prune(trans.Path(), filepath.Join(trans.Path(), esp.MountPoint), snapshots)
 	}
 
-	err = u.t.Commit(trans, commitCleanup)
+	err = trans.Commit(commitCleanup)
 	if err != nil {
 		return fmt.Errorf("committing transaction: %w", err)
 	}

@@ -35,22 +35,21 @@ const syncSuffix = ".syncpoint"
 // tukitBackend is the btrfsBackend implementation based on tukit
 // (https://github.com/openSUSE/transactional-update).
 type tukitBackend struct {
-	*btrfsT
+	*btrfsTrans
 	tukit *tukit.Tukit
 }
 
 var _ btrfsBackend = tukitBackend{}
 
 // NewTukit returns a tukit based transaction implementation.
-func NewTukit(ctx context.Context, s *sys.System) Interface {
-	b := newBtrfs(ctx, s)
-	b.backend = tukitBackend{btrfsT: b, tukit: tukit.New(s)}
-	return b
+func NewTukit(ctx context.Context, s *sys.System) Transactioner {
+	tk := tukit.New(s)
+	return newBtrfs(ctx, s, func(tr *btrfsTrans) btrfsBackend { return tukitBackend{btrfsTrans: tr, tukit: tk} })
 }
 
 func (t tukitBackend) createSnapshot(baseID int) (int, string, error) {
 	if baseID == 0 {
-		newID, err := t.snap.FirstRootSnapshot(t.rootDir, map[string]string{updateProgress: "yes"})
+		newID, err := t.snap.FirstRootSnapshot(t.rootDir, nil)
 		if err != nil {
 			return 0, "", err
 		}
@@ -69,20 +68,20 @@ func (t tukitBackend) createSnapshot(baseID int) (int, string, error) {
 	return tt.ID, tt.Path, nil
 }
 
-func (t tukitBackend) prepareSnapshottedVol(baseID int, _ *deployment.Partition, rwVol deployment.RWVolume, trans *Transaction) error {
+func (t tukitBackend) prepareSnapshottedVol(baseID int, _ *deployment.Partition, rwVol deployment.RWVolume) error {
 	if baseID > 0 {
-		trans.Merges[rwVol.Path] = &Merge{
+		t.merges[rwVol.Path] = &Merge{
 			Old:      filepath.Join("/", fmt.Sprintf(snapshotPathTmpl, baseID), fmt.Sprintf(stockTmpl, filepath.Base(rwVol.Path))),
-			Modified: filepath.Join(trans.Path, rwVol.Path, filepath.Base(rwVol.Path)+syncSuffix),
-			New:      filepath.Join(trans.Path, rwVol.Path),
+			Modified: filepath.Join(t.path, rwVol.Path, filepath.Base(rwVol.Path)+syncSuffix),
+			New:      filepath.Join(t.path, rwVol.Path),
 		}
 	}
 	return nil
 }
 
-func (t tukitBackend) finalize(trans *Transaction) error {
-	if trans.ID == 1 {
-		err := t.snap.SetDefault(trans.Path, trans.ID, map[string]string{})
+func (t tukitBackend) finalize() error {
+	if t.id == 1 {
+		err := t.snap.SetDefault(t.path, t.id, map[string]string{})
 		if err != nil {
 			return fmt.Errorf("setting new default snapshot: %w", err)
 		}
@@ -90,31 +89,31 @@ func (t tukitBackend) finalize(trans *Transaction) error {
 	}
 
 	// TODO this shouldn't be needed
-	err := t.snap.SetPermissions(trans.Path, trans.ID, true)
+	err := t.snap.SetPermissions(t.path, t.id, true)
 	if err != nil {
 		return fmt.Errorf("configuring new snapshot as read-only: %w", err)
 	}
-	err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
+	err = t.tukit.Close(t.ctx, &tukit.Transaction{ID: t.id, Path: t.path})
 	if err != nil {
 		return fmt.Errorf("closing current transaction: %w", err)
 	}
 	return nil
 }
 
-func (t tukitBackend) abort(trans *Transaction) error {
-	if trans.ID == 1 {
-		return t.snap.DeleteByPath(trans.Path)
+func (t tukitBackend) abort() error {
+	if t.id == 1 {
+		return t.snap.DeleteByPath(t.path)
 	}
-	return t.tukit.Abort(t.ctx, &tukit.Transaction{ID: trans.ID, Path: trans.Path})
+	return t.tukit.Abort(t.ctx, &tukit.Transaction{ID: t.id, Path: t.path})
 }
 
 // updateFstab does nothing, there is no need to update fstab on tukit transactions.
-func (t tukitBackend) updateFstab(*Transaction) error {
+func (t tukitBackend) updateFstab() error {
 	return nil
 }
 
 // fstabSnapshottedVol returns false as snapshotted volumes are not part of fstab on tukit transactions.
-func (t tukitBackend) fstabSnapshottedVol(*Transaction, deployment.RWVolume) (string, bool) {
+func (t tukitBackend) fstabSnapshottedVol(deployment.RWVolume) (string, bool) {
 	return "", false
 }
 

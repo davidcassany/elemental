@@ -41,8 +41,7 @@ c..... /etc/.snapshots/4/info.xml
 
 var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 	var root string
-	var trans *transaction.Transaction
-	var upgradeH transaction.UpgradeHelper
+	var trans transaction.Transaction
 	BeforeEach(func() {
 		snapperContextMock()
 	})
@@ -52,11 +51,11 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 	Describe("upgrade helper for an install transaction", func() {
 		BeforeEach(func() {
 			root = "/some/root"
-			upgradeH = initSnapperInstall(root)
+			initSnapperInstall(root)
 			trans = startInstallTransaction()
 		})
 		It("Syncs the source image", func() {
-			Expect(upgradeH.SyncImageContent(imgsrc, trans)).To(Succeed())
+			Expect(trans.SyncImageContent(imgsrc)).To(Succeed())
 			Expect(runner.CmdsMatch([][]string{
 				{"rsync", "--info=progress2", "--human-readable"},
 			})).To(Succeed())
@@ -65,7 +64,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			sideEffects["rsync"] = func(args ...string) ([]byte, error) {
 				return []byte{}, fmt.Errorf("rsync error")
 			}
-			err := upgradeH.SyncImageContent(imgsrc, trans)
+			err := trans.SyncImageContent(imgsrc)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("unpacking image to "))
 			Expect(err.Error()).To(ContainSubstring("rsync error"))
@@ -94,7 +93,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 				return []byte{}, nil
 			}
 
-			Expect(upgradeH.Merge(trans)).To(Succeed())
+			Expect(trans.Merge()).To(Succeed())
 			// Snapper configuration is done before merging
 			Expect(runner.MatchMilestones([][]string{
 				{"snapper", "--no-dbus", "-c", "etc", "create-config", "--fstype", "btrfs", "/etc"},
@@ -108,7 +107,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			})).NotTo(Succeed())
 		})
 		It("fails to create snapper configuration if templates are not found", func() {
-			err = upgradeH.Merge(trans)
+			err = trans.Merge()
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("configuring snapper: setting root configuration: " +
 				"finding default snapper configuration template: failed to find file matching"))
@@ -117,10 +116,10 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			path := filepath.Join(root, btrfs.TopSubVol, ".snapshots/1/snapshot/etc")
 			Expect(vfs.MkdirAll(tfs, path, vfs.DirPerm)).To(Succeed())
 
-			fstab := filepath.Join(trans.Path, transaction.FstabFile)
+			fstab := filepath.Join(trans.Path(), transaction.FstabFile)
 			ok, _ := vfs.Exists(tfs, fstab)
 			Expect(ok).To(BeFalse())
-			Expect(upgradeH.UpdateFstab(trans)).To(Succeed())
+			Expect(trans.UpdateFstab()).To(Succeed())
 			ok, _ = vfs.Exists(tfs, fstab)
 			Expect(ok).To(BeTrue())
 			data, err := tfs.ReadFile(fstab)
@@ -128,13 +127,13 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			Expect(string(data)).To(Not(ContainSubstring("PARTUUID=d7dd841f-aeaa-4fe3-a383-8913f4e8d4de")))
 		})
 		It("it fails to create fstab file if the path does not exist", func() {
-			err := upgradeH.UpdateFstab(trans)
+			err := trans.UpdateFstab()
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("creating fstab: creating file: open"))
 			Expect(err.Error()).To(ContainSubstring("no such file or directory"))
 		})
 		It("locks the current transaction", func() {
-			Expect(upgradeH.Lock(trans)).To(Succeed())
+			Expect(trans.Lock()).To(Succeed())
 			Expect(runner.CmdsMatch([][]string{
 				{"snapper", "--no-dbus", "--root", "/some/root/@/.snapshots/1/snapshot", "modify", "--read-only"},
 			})).To(Succeed())
@@ -143,7 +142,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			sideEffects["snapper"] = func(args ...string) ([]byte, error) {
 				return []byte{}, fmt.Errorf("snapper error")
 			}
-			err := upgradeH.Lock(trans)
+			err := trans.Lock()
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(MatchError("configuring new snapshot as read-only: snapper error"))
 			Expect(runner.CmdsMatch([][]string{
@@ -186,7 +185,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			Expect(tfs.WriteFile(etcStatus, []byte(snapperStatus), vfs.FilePerm)).To(Succeed())
 			Expect(tfs.WriteFile(homeStatus, []byte{}, vfs.FilePerm)).To(Succeed())
 
-			etcMerge := trans.Merges["/etc"]
+			etcMerge := transaction.Merges(trans)["/etc"]
 			Expect(etcMerge).NotTo(BeNil())
 
 			// Customized files (the modified tree rsync copies from).
@@ -195,7 +194,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			Expect(tfs.WriteFile(filepath.Join(etcMerge.Modified, "modifiedFile"), []byte("custom modified file"), vfs.FilePerm)).To(Succeed())
 			Expect(tfs.WriteFile(filepath.Join(etcMerge.Modified, "relabelledFile"), []byte("custom relabelled file"), vfs.FilePerm)).To(Succeed())
 			Expect(tfs.WriteFile(filepath.Join(etcMerge.Modified, "unmodifiedFile"), []byte("non modified file"), vfs.FilePerm)).To(Succeed())
-			Expect(vfs.MkdirAll(tfs, trans.Merges["/home"].Modified, vfs.DirPerm)).To(Succeed())
+			Expect(vfs.MkdirAll(tfs, transaction.Merges(trans)["/home"].Modified, vfs.DirPerm)).To(Succeed())
 
 			// Old stock (the pre-upgrade /etc baseline).
 			Expect(vfs.MkdirAll(tfs, etcMerge.Old, vfs.DirPerm)).To(Succeed())
@@ -204,7 +203,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			Expect(tfs.WriteFile(filepath.Join(etcMerge.Old, "relabelledFile"), []byte("relabelled file content"), vfs.FilePerm)).To(Succeed())
 			Expect(vfs.MkdirAll(tfs, filepath.Join(etcMerge.Old, ".snapshots/4"), vfs.DirPerm)).To(Succeed())
 			Expect(tfs.WriteFile(filepath.Join(etcMerge.Old, ".snapshots/4/info.xml"), []byte("old snapshot metadata"), vfs.FilePerm)).To(Succeed())
-			Expect(vfs.MkdirAll(tfs, trans.Merges["/home"].Old, vfs.DirPerm)).To(Succeed())
+			Expect(vfs.MkdirAll(tfs, transaction.Merges(trans)["/home"].Old, vfs.DirPerm)).To(Succeed())
 
 			// New defaults already unpacked into the new snapshot tree.
 			Expect(vfs.MkdirAll(tfs, newEtc, vfs.DirPerm)).To(Succeed())
@@ -221,7 +220,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 
 		BeforeEach(func() {
 			root = "/"
-			upgradeH = initSnapperUpgrade(root)
+			initSnapperUpgrade(root)
 			trans = startUpgradeTransaction()
 		})
 		It("configures snapper and merges RW volumes", func() {
@@ -234,7 +233,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 
 			etcMerge := seedUpgradeMergeFS()
 
-			Expect(upgradeH.Merge(trans)).To(Succeed())
+			Expect(trans.Merge()).To(Succeed())
 
 			Expect(runner.MatchMilestones([][]string{
 				{"snapper", "--no-dbus", "-c", "etc", "create-config", "--fstype", "btrfs", "/etc"},
@@ -272,7 +271,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			// succeeds) keeps this test platform-independent.
 			_ = seedUpgradeMergeFS()
 
-			Expect(upgradeH.Merge(trans)).To(Succeed())
+			Expect(trans.Merge()).To(Succeed())
 
 			logs := logBuf.String()
 			Expect(logs).To(ContainSubstring("Merge conflicts detected for /etc (2 file(s))"))
@@ -293,7 +292,7 @@ var _ = Describe("SnapperUpgradeHelper", Label("transaction"), func() {
 			fstab := filepath.Join(root, ".snapshots/5/snapshot/etc/fstab")
 			Expect(vfs.MkdirAll(tfs, filepath.Dir(fstab), vfs.DirPerm)).To(Succeed())
 			Expect(tfs.WriteFile(fstab, []byte("PARTUUID=dafsd  /etc  btrfs defaults... 0 0"), vfs.FilePerm)).To(Succeed())
-			Expect(upgradeH.UpdateFstab(trans)).To(Succeed())
+			Expect(trans.UpdateFstab()).To(Succeed())
 			data, err := tfs.ReadFile(fstab)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(data)).To(ContainSubstring("subvol=@/.snapshots/5/snapshot/etc"))

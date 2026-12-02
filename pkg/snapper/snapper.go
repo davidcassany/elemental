@@ -141,11 +141,14 @@ func (sn Snapper) ListSnapshots(root string, config string) (Snapshots, error) {
 
 func (sn Snapper) FirstRootSnapshot(root string, metadata Metadata) (int, error) {
 	sn.s.Logger().Debug("Creating first root filesystem as a snapshot")
-	cmdOut, err := sn.s.Runner().Run(
-		Installer, "--root-prefix", root, "--step",
-		"config", "--description", "first root filesystem, snapshot 1",
-		"--userdata", metadata.String(),
-	)
+	args := []string{
+		"--root-prefix", root, "--step", "config",
+		"--description", "first root filesystem, snapshot 1",
+	}
+	if len(args) > 0 {
+		args = append(args, "--userdata", metadata.String())
+	}
+	cmdOut, err := sn.s.Runner().Run(Installer, args...)
 	if err != nil {
 		return 0, fmt.Errorf("creating initial snapshot: %s: %w", strings.TrimSpace(string(cmdOut)), err)
 	}

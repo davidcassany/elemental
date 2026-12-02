@@ -23,74 +23,86 @@ import (
 	"github.com/suse/elemental/v3/pkg/unpack"
 )
 
+// Transactioner is a transaction.Transactioner mock, it starts the configured Trans.
 type Transactioner struct {
-	InitErr           error
-	StartErr          error
-	CommitErr         error
-	RollbackErr       error
-	Trans             *transaction.Transaction
-	UpgradeHelper     UpgradeHelper
-	SrcDigest         string
-	rollbackCalled    bool
-	activeSnapshotIDs []int
+	StartErr error
+	Trans    *Transaction
 }
 
-type UpgradeHelper struct {
-	SyncError     error
-	MergeError    error
-	FstabError    error
-	LockError     error
-	srcDigest     string
-	kernelCmdline string
+var _ transaction.Transactioner = (*Transactioner)(nil)
+
+func NewTransactioner() *Transactioner {
+	return &Transactioner{Trans: &Transaction{}}
 }
 
-func (u UpgradeHelper) SyncImageContent(imgSrc *deployment.ImageSource, _ *transaction.Transaction, _ ...unpack.Opt) error {
-	imgSrc.SetDigest(u.srcDigest)
-	return u.SyncError
+func (t Transactioner) Start(_ deployment.Deployment) (transaction.Transaction, error) {
+	if t.StartErr != nil {
+		return nil, t.StartErr
+	}
+	return t.Trans, nil
 }
 
-func (u UpgradeHelper) Merge(_ *transaction.Transaction) error {
-	return u.MergeError
+// Transaction is a transaction.Transaction mock. Errors set on it are returned by the
+// corresponding method.
+type Transaction struct {
+	TransID        int
+	TransPath      string
+	SrcDigest      string
+	KernelCmd      string
+	ActiveIDs      []int
+	SyncError      error
+	MergeError     error
+	FstabError     error
+	LockError      error
+	CommitErr      error
+	RollbackErr    error
+	rollbackCalled bool
 }
 
-func (u UpgradeHelper) UpdateFstab(_ *transaction.Transaction) error {
-	return u.FstabError
+var _ transaction.Transaction = (*Transaction)(nil)
+
+func (t *Transaction) ID() int {
+	return t.TransID
 }
 
-func (u UpgradeHelper) Lock(_ *transaction.Transaction) error {
-	return u.LockError
+func (t *Transaction) Path() string {
+	return t.TransPath
 }
 
-func (u UpgradeHelper) GenerateKernelCmdline(_ *transaction.Transaction) string {
-	return u.kernelCmdline
+func (t *Transaction) SyncImageContent(imgSrc *deployment.ImageSource, _ ...unpack.Opt) error {
+	imgSrc.SetDigest(t.SrcDigest)
+	return t.SyncError
 }
 
-func NewTransaction() transaction.Interface {
-	return &Transactioner{}
+func (t *Transaction) Merge() error {
+	return t.MergeError
 }
 
-func (t Transactioner) Init(_ deployment.Deployment) (transaction.UpgradeHelper, error) {
-	t.UpgradeHelper.srcDigest = t.SrcDigest
-	return t.UpgradeHelper, t.InitErr
+func (t *Transaction) UpdateFstab() error {
+	return t.FstabError
 }
 
-func (t Transactioner) Start() (*transaction.Transaction, error) {
-	return t.Trans, t.StartErr
+func (t *Transaction) Lock() error {
+	return t.LockError
 }
 
-func (t Transactioner) Commit(_ *transaction.Transaction, _ func() error) error {
+func (t *Transaction) KernelCmdline() string {
+	return t.KernelCmd
+}
+
+func (t *Transaction) ActiveSnapshotIDs() ([]int, error) {
+	return t.ActiveIDs, nil
+}
+
+func (t *Transaction) Commit(_ func() error) error {
 	return t.CommitErr
 }
 
-func (t *Transactioner) Rollback(_ *transaction.Transaction, _ error) error {
+func (t *Transaction) Rollback(_ error) error {
 	t.rollbackCalled = true
 	return t.RollbackErr
 }
 
-func (t Transactioner) RollbackCalled() bool {
+func (t *Transaction) RollbackCalled() bool {
 	return t.rollbackCalled
-}
-
-func (t Transactioner) GetActiveSnapshotIDs() ([]int, error) {
-	return t.activeSnapshotIDs, nil
 }

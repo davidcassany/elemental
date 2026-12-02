@@ -91,7 +91,7 @@ func initInstaller(ctx context.Context, s *sys.System, d *deployment.Deployment,
 		return nil, err
 	}
 
-	snapshotter, err := transaction.New(ctx, s, d, d.Snapshotter.Name)
+	snapshotter, err := transaction.New(ctx, s, d.Snapshotter.Name)
 	if err != nil {
 		s.Logger().Error("Parsing snapshotter config failed")
 		return nil, err

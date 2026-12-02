@@ -40,16 +40,14 @@ const (
 // snapperBackend is the btrfsBackend implementation based on snapper. Snapshotted RW volumes
 // are managed as independent snapper configurations and merged using snapper status.
 type snapperBackend struct {
-	*btrfsT
+	*btrfsTrans
 }
 
 var _ btrfsBackend = snapperBackend{}
 
 // NewSnapper returns a snapper based transaction implementation.
-func NewSnapper(ctx context.Context, s *sys.System) Interface {
-	b := newBtrfs(ctx, s)
-	b.backend = snapperBackend{b}
-	return b
+func NewSnapper(ctx context.Context, s *sys.System) Transactioner {
+	return newBtrfs(ctx, s, func(tr *btrfsTrans) btrfsBackend { return snapperBackend{tr} })
 }
 
 func (sn snapperBackend) createSnapshot(baseID int) (int, string, error) {
@@ -68,16 +66,16 @@ func (sn snapperBackend) createSnapshot(baseID int) (int, string, error) {
 	return newID, filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, newID)), nil
 }
 
-func (sn snapperBackend) prepareSnapshottedVol(baseID int, part *deployment.Partition, rwVol deployment.RWVolume, trans *Transaction) error {
-	volumePath := filepath.Join(trans.Path, rwVol.Path)
-	rootPath := trans.Path
+func (sn snapperBackend) prepareSnapshottedVol(baseID int, part *deployment.Partition, rwVol deployment.RWVolume) error {
+	volumePath := filepath.Join(sn.path, rwVol.Path)
+	rootPath := sn.path
 	basePath := filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, baseID))
 	if part.Role != deployment.System {
 		tmpDir, err := sn.mountPartitionToTempDir(part)
 		if err != nil {
 			return fmt.Errorf("mounting partition '%s' to temp dir: %w", part.UUID, err)
 		}
-		rootPath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, trans.ID))
+		rootPath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, sn.id))
 		basePath = filepath.Join(tmpDir, fmt.Sprintf(snapshotPathTmpl, baseID))
 	}
 	sn.s.Logger().Debug("Creating snapshotted subvolume for '%s'", rwVol.Path)
@@ -86,10 +84,10 @@ func (sn snapperBackend) prepareSnapshottedVol(baseID int, part *deployment.Part
 		return fmt.Errorf("creating snapshotted subvolume '%s': %w", rwVol.Path, err)
 	}
 	if merge != nil {
-		trans.Merges[rwVol.Path] = merge
+		sn.merges[rwVol.Path] = merge
 	}
 	if part.Role != deployment.System {
-		err = sn.mountVol(part, filepath.Join(fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path), volumePath)
+		err = sn.mountVol(part, filepath.Join(fmt.Sprintf(snapshotPathTmpl, sn.id), rwVol.Path), volumePath)
 		if err != nil {
 			return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
 		}
@@ -97,27 +95,27 @@ func (sn snapperBackend) prepareSnapshottedVol(baseID int, part *deployment.Part
 	return nil
 }
 
-func (sn snapperBackend) finalize(trans *Transaction) error {
+func (sn snapperBackend) finalize() error {
 	sn.s.Logger().Info("Creating post-transaction snapshots")
-	err := sn.createPostSnapshots(trans.Path)
+	err := sn.createPostSnapshots(sn.path)
 	if err != nil {
 		return fmt.Errorf("creating post transaction snapshots: %w", err)
 	}
 
 	sn.s.Logger().Info("Setting new default snapshot")
-	err = sn.snap.SetDefault(trans.Path, trans.ID, map[string]string{updateProgress: ""})
+	err = sn.snap.SetDefault(sn.path, sn.id, map[string]string{updateProgress: ""})
 	if err != nil {
 		return fmt.Errorf("setting new default snapshot: %w", err)
 	}
 	return nil
 }
 
-func (sn snapperBackend) abort(trans *Transaction) error {
-	return sn.snap.DeleteByPath(trans.Path)
+func (sn snapperBackend) abort() error {
+	return sn.snap.DeleteByPath(sn.path)
 }
 
-func (sn snapperBackend) fstabSnapshottedVol(trans *Transaction, rwVol deployment.RWVolume) (string, bool) {
-	return filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path), true
+func (sn snapperBackend) fstabSnapshottedVol(rwVol deployment.RWVolume) (string, bool) {
+	return filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, sn.id), rwVol.Path), true
 }
 
 func (sn snapperBackend) extraFstabLines() []fstab.Line {

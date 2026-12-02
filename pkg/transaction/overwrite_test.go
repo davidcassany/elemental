@@ -34,7 +34,8 @@ import (
 )
 
 var _ = Describe("OverwriteTransaction", Label("transaction", "overwrite"), func() {
-	var overwrite transaction.Interface
+	var overwrite transaction.Transactioner
+	var d *deployment.Deployment
 	var cleanup func()
 	var tfs vfs.FS
 
@@ -51,7 +52,7 @@ var _ = Describe("OverwriteTransaction", Label("transaction", "overwrite"), func
 		)
 		Expect(err).NotTo(HaveOccurred())
 
-		d := deployment.DefaultDeployment()
+		d = deployment.DefaultDeployment()
 		sysPart := d.GetSystemPartition()
 		Expect(sysPart).ToNot(BeNil())
 		sysPart.FileSystem = deployment.Ext4
@@ -72,7 +73,7 @@ var _ = Describe("OverwriteTransaction", Label("transaction", "overwrite"), func
 			},
 		}...)
 
-		overwrite = transaction.NewOverwrite(context.TODO(), s, d, blk)
+		overwrite = transaction.NewOverwrite(context.TODO(), s, blk)
 	})
 
 	AfterEach(func() {
@@ -80,16 +81,16 @@ var _ = Describe("OverwriteTransaction", Label("transaction", "overwrite"), func
 	})
 
 	It("running install transaction", func() {
-		_, err := overwrite.Init(deployment.Deployment{})
+		tran, err := overwrite.Start(*d)
 		Expect(err).To(Succeed())
-		tran, err := overwrite.Start()
-		Expect(err).To(Succeed())
-		err = overwrite.Commit(tran, nil)
+		err = tran.Commit(nil)
 		Expect(err).To(Succeed())
 	})
 
 	It("fails to rollback", func() {
-		err := overwrite.Rollback(nil, nil)
+		tran, err := overwrite.Start(*d)
+		Expect(err).To(Succeed())
+		err = tran.Rollback(nil)
 		Expect(err).ToNot(Succeed())
 		Expect(err.Error()).To(Equal("cannot rollback transactions using 'overwrite' snapshotter"))
 	})

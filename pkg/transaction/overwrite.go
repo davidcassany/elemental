@@ -33,33 +33,18 @@ import (
 
 // Overwrite transaction snapshotter is a passthrough snapshotter built to be able to verify that the transaction code works as advertised and verify the transaction interface. Should only be used for debugging.
 type Overwrite struct {
-	s          *sys.System
-	ctx        context.Context
-	d          *deployment.Deployment
-	cleanStack *cleanstack.CleanStack
-	lsBlk      block.Device
+	s     *sys.System
+	ctx   context.Context
+	lsBlk block.Device
 }
 
-func NewOverwrite(ctx context.Context, s *sys.System, d *deployment.Deployment, lsBlk block.Device) Interface {
-	return Overwrite{s, ctx, d, cleanstack.NewCleanStack(), lsBlk}
+func NewOverwrite(ctx context.Context, s *sys.System, lsBlk block.Device) Transactioner {
+	return Overwrite{s: s, ctx: ctx, lsBlk: lsBlk}
 }
 
-var _ Interface = (*Overwrite)(nil)
-var _ UpgradeHelper = (*Overwrite)(nil)
+var _ Transactioner = (*Overwrite)(nil)
 
-func (n Overwrite) Commit(trans *Transaction, cleanup func() error) (err error) {
-	trans.status = committed
-	if cleanup != nil {
-		n.cleanStack.Push(cleanup)
-	}
-	return n.cleanStack.Cleanup(err)
-}
-
-func (n Overwrite) Init(deployment.Deployment) (UpgradeHelper, error) {
-	return n, nil
-}
-
-func (n Overwrite) Start() (*Transaction, error) {
+func (n Overwrite) Start(d deployment.Deployment) (Transaction, error) {
 	temp, err := vfs.TempDir(n.s.FS(), "", "overwrite")
 	if err != nil {
 		return nil, fmt.Errorf("failed creating temp-dir: %w", err)
@@ -70,17 +55,25 @@ func (n Overwrite) Start() (*Transaction, error) {
 		return nil, fmt.Errorf("failed listing partitions")
 	}
 
-	sysDisk := n.d.GetSystemDisk()
+	sysDisk := d.GetSystemDisk()
 	if sysDisk == nil {
 		return nil, fmt.Errorf("no system disk found in deployment")
 	}
 
-	sysPart := n.d.GetSystemPartition()
+	sysPart := d.GetSystemPartition()
 	if sysPart == nil {
 		return nil, fmt.Errorf("no system partition found in deployment")
 	}
 
-	err = n.MountPartition(temp, hwParts, sysPart)
+	trans := &overwriteTrans{
+		Overwrite:  n,
+		d:          d,
+		path:       temp,
+		cleanStack: cleanstack.NewCleanStack(),
+		status:     started,
+	}
+
+	err = trans.MountPartition(temp, hwParts, sysPart)
 	if err != nil {
 		return nil, fmt.Errorf("failed mounting partition '%s': %w", sysPart.Label, err)
 	}
@@ -90,16 +83,34 @@ func (n Overwrite) Start() (*Transaction, error) {
 			continue
 		}
 
-		err = n.MountPartition(temp, hwParts, p)
+		err = trans.MountPartition(temp, hwParts, p)
 		if err != nil {
 			return nil, fmt.Errorf("failed mounting partition '%s': %w", p.Label, err)
 		}
 	}
 
-	return &Transaction{ID: 0, Path: temp, status: started}, nil
+	return trans, nil
 }
 
-func (n Overwrite) MountPartition(root string, hwParts block.PartitionList, p *deployment.Partition) error {
+type overwriteTrans struct {
+	Overwrite
+	d          deployment.Deployment
+	path       string
+	cleanStack *cleanstack.CleanStack
+	status     transactionState
+}
+
+var _ Transaction = (*overwriteTrans)(nil)
+
+func (n *overwriteTrans) ID() int {
+	return 0
+}
+
+func (n *overwriteTrans) Path() string {
+	return n.path
+}
+
+func (n *overwriteTrans) MountPartition(root string, hwParts block.PartitionList, p *deployment.Partition) error {
 	dev := hwParts.GetByUUIDNameOrLabel(p.UUID, p.Role.String(), p.Label)
 	if dev == nil {
 		return fmt.Errorf("partition not found: %+v", p)
@@ -126,39 +137,47 @@ func (n Overwrite) MountPartition(root string, hwParts block.PartitionList, p *d
 	return nil
 }
 
-func (n Overwrite) Rollback(*Transaction, error) error {
+func (n *overwriteTrans) Commit(cleanup func() error) (err error) {
+	n.status = committed
+	if cleanup != nil {
+		n.cleanStack.Push(cleanup)
+	}
+	return n.cleanStack.Cleanup(err)
+}
+
+func (n *overwriteTrans) Rollback(error) error {
 	return fmt.Errorf("cannot rollback transactions using 'overwrite' snapshotter")
 }
 
-func (n Overwrite) GetActiveSnapshotIDs() ([]int, error) {
+func (n *overwriteTrans) ActiveSnapshotIDs() ([]int, error) {
 	return []int{0}, nil
 }
 
-func (n Overwrite) SyncImageContent(imgSrc *deployment.ImageSource, trans *Transaction, opts ...unpack.Opt) (err error) {
-	if trans.status != started {
-		return fmt.Errorf("given transaction '%d' is not started", trans.ID)
+func (n *overwriteTrans) SyncImageContent(imgSrc *deployment.ImageSource, opts ...unpack.Opt) (err error) {
+	if n.status != started {
+		return fmt.Errorf("given transaction '%d' is not started", n.ID())
 	}
 	var unpacker unpack.Interface
 
-	n.s.Logger().Info("Unpacking image source: %s to %s", imgSrc.String(), trans.Path)
+	n.s.Logger().Info("Unpacking image source: %s to %s", imgSrc.String(), n.path)
 	unpacker, err = unpack.NewUnpacker(n.s, imgSrc, opts...)
 	if err != nil {
 		return fmt.Errorf("initializing unpacker: %w", err)
 	}
-	digest, err := unpacker.SynchedUnpack(n.ctx, trans.Path, nil, nil)
+	digest, err := unpacker.SynchedUnpack(n.ctx, n.path, nil, nil)
 	if err != nil {
-		return fmt.Errorf("unpacking image to '%s': %w", trans.Path, err)
+		return fmt.Errorf("unpacking image to '%s': %w", n.path, err)
 	}
 	imgSrc.SetDigest(digest)
 
 	return nil
 }
 
-func (n Overwrite) Merge(*Transaction) error {
+func (n *overwriteTrans) Merge() error {
 	return nil
 }
 
-func (n Overwrite) UpdateFstab(trans *Transaction) error {
+func (n *overwriteTrans) UpdateFstab() error {
 	lines := []fstab.Line{}
 	sysDisk := n.d.GetSystemDisk()
 	if sysDisk == nil {
@@ -174,15 +193,15 @@ func (n Overwrite) UpdateFstab(trans *Transaction) error {
 		})
 
 	}
-	fstabFile := filepath.Join(trans.Path, fstab.File)
+	fstabFile := filepath.Join(n.path, fstab.File)
 	return fstab.Write(n.s, fstabFile, lines)
 }
 
-func (n Overwrite) Lock(*Transaction) error {
+func (n *overwriteTrans) Lock() error {
 	return nil
 }
 
-func (n Overwrite) GenerateKernelCmdline(*Transaction) string {
+func (n *overwriteTrans) KernelCmdline() string {
 	sysPart := n.d.GetSystemPartition()
 	if sysPart == nil {
 		return ""

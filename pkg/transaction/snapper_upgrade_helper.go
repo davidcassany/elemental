@@ -37,15 +37,15 @@ import (
 )
 
 // mergeVolumes configures snapper and performs a three way merge of snapshotted customizable paths
-func (sc snapperBackend) mergeVolumes(trans *Transaction) (err error) {
+func (sc snapperBackend) mergeVolumes() (err error) {
 	sc.s.Logger().Info("Configure snapper")
-	err = sc.configureSnapper(trans)
+	err = sc.configureSnapper()
 	if err != nil {
 		return fmt.Errorf("configuring snapper: %w", err)
 	}
 
 	sc.s.Logger().Info("Starting 3 way merge of snapshotted rw volumes")
-	err = sc.merge(trans)
+	err = sc.merge()
 	if err != nil {
 		return fmt.Errorf("merging content of snapshotted rw volumes: %w", err)
 	}
@@ -53,12 +53,12 @@ func (sc snapperBackend) mergeVolumes(trans *Transaction) (err error) {
 }
 
 // configureSnapper sets the snapper configuration for root and any snapshotted volume.
-func (sc snapperBackend) configureSnapper(trans *Transaction) error {
-	err := sc.configureSnapperRoot(trans)
+func (sc snapperBackend) configureSnapper() error {
+	err := sc.configureSnapperRoot()
 	if err != nil {
 		return err
 	}
-	err = sc.configureRWVolumes(trans)
+	err = sc.configureRWVolumes()
 	if err != nil {
 		return fmt.Errorf("configuring snapshotted subvolumes: %w", err)
 	}
@@ -66,7 +66,7 @@ func (sc snapperBackend) configureSnapper(trans *Transaction) error {
 }
 
 // configureRWVolumes sets the configuration for the nested snapshotted paths
-func (sc snapperBackend) configureRWVolumes(trans *Transaction) error {
+func (sc snapperBackend) configureRWVolumes() error {
 	callback := func() error {
 		for _, rwVol := range sc.partitions.GetSnapshottedVolumes() {
 			err := sc.snap.CreateConfig("/", rwVol.Path)
@@ -83,23 +83,23 @@ func (sc snapperBackend) configureRWVolumes(trans *Transaction) error {
 				return fmt.Errorf("creating snapshot '%s': %w", rwVol.Path, err)
 			}
 
-			if _, ok := trans.Merges[rwVol.Path]; ok {
-				trans.Merges[rwVol.Path].New = filepath.Join(trans.Path, rwVol.Path)
+			if _, ok := sc.merges[rwVol.Path]; ok {
+				sc.merges[rwVol.Path].New = filepath.Join(sc.path, rwVol.Path)
 			}
 		}
 		return nil
 	}
-	return chroot.ChrootedCallback(sc.s, trans.Path, nil, callback, chroot.WithoutDefaultBinds())
+	return chroot.ChrootedCallback(sc.s, sc.path, nil, callback, chroot.WithoutDefaultBinds())
 }
 
 // merge runs a 3 way merge for snapshotted RW volumes.
 // User changes are always applied over OS changes. When both sides modified the
 // same file, user version wins and the conflict is reported to the user.
-func (sc snapperBackend) merge(trans *Transaction) (err error) {
+func (sc snapperBackend) merge() (err error) {
 	var status, tmpDir string
 
 	for _, rwVol := range sc.partitions.GetSnapshottedVolumes() {
-		m := trans.Merges[rwVol.Path]
+		m := sc.merges[rwVol.Path]
 		if m == nil {
 			continue
 		}
@@ -310,7 +310,7 @@ func rootFromMerge(volPath string, merge *Merge) (string, error) {
 }
 
 // updateFstab updates the fstab file with the given transaction data
-func (sc snapperBackend) updateFstab(trans *Transaction) error {
+func (sc snapperBackend) updateFstab() error {
 	var oldLines, newLines []fstab.Line
 	for _, part := range sc.partitions {
 		if part.Hidden {
@@ -320,7 +320,7 @@ func (sc snapperBackend) updateFstab(trans *Transaction) error {
 			if !rwVol.Snapshotted {
 				continue
 			}
-			subVol := filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, trans.ID), rwVol.Path)
+			subVol := filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, sc.id), rwVol.Path)
 			opts := rwVol.MountOpts
 			oldLines = append(oldLines, fstab.Line{MountPoint: rwVol.Path})
 			newLines = append(newLines, fstab.Line{
@@ -331,6 +331,6 @@ func (sc snapperBackend) updateFstab(trans *Transaction) error {
 			})
 		}
 	}
-	fstabFile := filepath.Join(trans.Path, fstab.File)
+	fstabFile := filepath.Join(sc.path, fstab.File)
 	return fstab.Update(sc.s, fstabFile, oldLines, newLines)
 }
