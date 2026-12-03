@@ -37,8 +37,11 @@ const (
 )
 
 func New(ctx context.Context, s *sys.System, name string) (Transactioner, error) {
-	if name == "snapper" {
+	switch name {
+	case "snapper":
 		return NewSnapperT(ctx, s), nil
+	case "tukit":
+		return NewTukitT(ctx, s), nil
 	}
 
 	return nil, fmt.Errorf("unknown snapshotter '%s'", name)

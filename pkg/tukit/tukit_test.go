@@ -60,7 +60,7 @@ var _ = Describe("Tukit", Label("tukit"), func() {
 		runner.SideEffect = func(_ string, _ ...string) ([]byte, error) { return []byte("8\n"), nil }
 		_, err := tk.Open(ctx, 3, "description")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(runner.CmdsMatch([][]string{{"tukit", "--continue=3", "--description='description'", "open"}})).To(Succeed())
+		Expect(runner.CmdsMatch([][]string{{"tukit", "--continue=3", "--description=description", "open"}})).To(Succeed())
 	})
 	It("fails on unparsable open output", func() {
 		runner.SideEffect = func(_ string, _ ...string) ([]byte, error) { return []byte("nothing"), nil }

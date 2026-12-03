@@ -47,7 +47,7 @@ func (t Tukit) Open(ctx context.Context, base int, desc string) (int, error) {
 		args = append(args, "--continue="+strconv.Itoa(base))
 	}
 	if desc != "" {
-		args = append(args, fmt.Sprintf("--description='%s'", desc))
+		args = append(args, fmt.Sprintf("--description=%s", desc))
 	}
 	args = append(args, "open")
 	out, err := t.run(ctx, args...)

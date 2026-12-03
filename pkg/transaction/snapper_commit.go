@@ -38,7 +38,7 @@ func (sn *snapperTrans) Commit(cleanup func() error) (err error) {
 	}
 
 	sn.s.Logger().Info("Setting new default snapshot")
-	err = sn.snap.SetDefault(sn.path, sn.id, map[string]string{updateProgress: ""})
+	err = sn.backend.commit(sn.id, sn.path)
 	if err != nil {
 		return fmt.Errorf("setting new default snapshot: %w", err)
 	}
@@ -68,7 +68,7 @@ func (sn *snapperTrans) Rollback(e error) (err error) {
 	}
 	sn.s.Logger().Error("Closing transaction due to a failure: %v", e)
 	err = sn.cleanStack.Cleanup(e)
-	err = errors.Join(err, sn.snap.DeleteByPath(sn.path))
+	err = errors.Join(err, sn.backend.abort(sn.id, sn.path))
 	sn.status = failed
 	return err
 }

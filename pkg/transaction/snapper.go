@@ -46,6 +46,7 @@ type btrfsContext struct {
 	ctx          context.Context
 	s            *sys.System
 	snap         *snapper.Snapper
+	backend      btrfsBackend
 	maxSnapshots int
 
 	partitions   deployment.Partitions
@@ -63,6 +64,17 @@ func (bc *btrfsContext) checkCancelled(err error) error {
 	return bc.ctx.Err()
 }
 
+// btrfsBackend implements the operations of a btrfs transaction that depend on the tool
+// managing the root snapshots, the rest of the transaction logic is shared.
+type btrfsBackend interface {
+	// open creates the snapshot a transaction starts with, based on the given snapshot.
+	open(baseID int, desc string) (int, error)
+	// commit makes the snapshot of the given transaction the new default one.
+	commit(id int, path string) error
+	// abort deletes the snapshot of the given transaction.
+	abort(id int, path string) error
+}
+
 func newBtrfsContext(ctx context.Context, s *sys.System) *btrfsContext {
 	return &btrfsContext{
 		ctx:          ctx,
@@ -73,7 +85,7 @@ func newBtrfsContext(ctx context.Context, s *sys.System) *btrfsContext {
 }
 
 // snapperT is a Transactioner for btrfs snapshot based transactions. The backend specific
-// logic is delegated to a btrfsBackend, which is created for each started transaction.
+// logic is delegated to a btrfsBackend.
 type snapperT struct {
 	*btrfsContext
 }
@@ -81,9 +93,9 @@ type snapperT struct {
 var _ Transactioner = (*snapperT)(nil)
 
 func NewSnapperT(ctx context.Context, s *sys.System) Transactioner {
-	return &snapperT{
-		btrfsContext: newBtrfsContext(ctx, s),
-	}
+	bc := newBtrfsContext(ctx, s)
+	bc.backend = snapperBackend{btrfsContext: bc}
+	return &snapperT{btrfsContext: bc}
 }
 
 // Start starts a transaction for this snapper instance and returns the work in progress transaction object.
@@ -443,11 +455,28 @@ func (sn *snapperT) createSnapshot(baseID int) (int, string, error) {
 	if baseID == 0 {
 		newID, err = sn.snap.FirstRootSnapshot(sn.rootDir, map[string]string{updateProgress: "yes"})
 	} else {
-		desc := fmt.Sprintf("snapshot created from parent snapshot %d", baseID)
-		newID, err = sn.snap.CreateSnapshot(sn.rootDir, "", baseID, true, desc, map[string]string{updateProgress: "yes"})
+		desc := fmt.Sprintf("snapshot from %d", baseID)
+		newID, err = sn.backend.open(baseID, desc)
 	}
 	if err != nil {
 		return 0, "", err
 	}
 	return newID, filepath.Join(sn.rootDir, fmt.Sprintf(snapshotPathTmpl, newID)), nil
+}
+
+// snapperBackend is the btrfsBackend relying on snapper to manage the root snapshots.
+type snapperBackend struct {
+	*btrfsContext
+}
+
+func (sn snapperBackend) open(baseID int, desc string) (int, error) {
+	return sn.snap.CreateSnapshot(sn.rootDir, "", baseID, true, desc, map[string]string{updateProgress: "yes"})
+}
+
+func (sn snapperBackend) commit(id int, path string) error {
+	return sn.snap.SetDefault(path, id, map[string]string{updateProgress: ""})
+}
+
+func (sn snapperBackend) abort(_ int, path string) error {
+	return sn.snap.DeleteByPath(path)
 }
