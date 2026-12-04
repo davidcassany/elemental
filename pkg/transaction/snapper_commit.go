@@ -23,52 +23,52 @@ import (
 )
 
 // Commit closes the current transaction
-func (sn *btrfsTrans) Commit(cleanup func() error) (err error) {
-	defer func() { err = sn.checkCancelled(err) }()
+func (b *btrfsTrans) Commit(cleanup func() error) (err error) {
+	defer func() { err = b.checkCancelled(err) }()
 
-	if sn.status != started {
-		return fmt.Errorf("transaction '%d' is not started", sn.id)
+	if b.status != started {
+		return fmt.Errorf("transaction '%d' is not started", b.id)
 	}
-	sn.s.Logger().Info("Committing transaction")
+	b.s.Logger().Info("Committing transaction")
 
-	sn.s.Logger().Info("Creating post-transaction snapshots")
-	err = sn.createPostSnapshots(sn.path)
+	b.s.Logger().Info("Creating post-transaction snapshots")
+	err = b.createPostSnapshots(b.path)
 	if err != nil {
 		return fmt.Errorf("creating post transaction snapshots: %w", err)
 	}
 
-	sn.s.Logger().Info("Setting new default snapshot")
-	err = sn.backend.commit(sn.id, sn.path)
+	b.s.Logger().Info("Setting new default snapshot")
+	err = b.backend.commit(b.id, b.path)
 	if err != nil {
 		return fmt.Errorf("setting new default snapshot: %w", err)
 	}
 	// Default snapshot is already set, hence from now on the transaction can't be rolledback
 	// anymore.
-	sn.status = committed
+	b.status = committed
 	if cleanup != nil {
-		sn.cleanStack.Push(cleanup)
+		b.cleanStack.Push(cleanup)
 	}
-	sn.cleanStack.Push(func() error { return sn.snap.Cleanup(sn.rootDir, sn.maxSnapshots) })
+	b.cleanStack.Push(func() error { return b.snap.Cleanup(b.rootDir, b.maxSnapshots) })
 
-	err = sn.cleanStack.Cleanup(err)
+	err = b.cleanStack.Cleanup(err)
 	if err != nil {
-		sn.s.Logger().Error("transaction cleanup procedure failed after committing")
+		b.s.Logger().Error("transaction cleanup procedure failed after committing")
 	}
-	sn.s.Logger().Info("Transaction closed")
+	b.s.Logger().Info("Transaction closed")
 
 	return err
 }
 
 // Rollback closes the given in progress transaction by deleting the
 // associated resources. This is a cleanup method in case occurs during a transaction.
-func (sn *btrfsTrans) Rollback(e error) (err error) {
-	if sn.status == committed {
-		sn.s.Logger().Warn("cannot rollback a committed transaction")
+func (b *btrfsTrans) Rollback(e error) (err error) {
+	if b.status == committed {
+		b.s.Logger().Warn("cannot rollback a committed transaction")
 		return e
 	}
-	sn.s.Logger().Error("Closing transaction due to a failure: %v", e)
-	err = sn.cleanStack.Cleanup(e)
-	err = errors.Join(err, sn.backend.abort(sn.id, sn.path))
-	sn.status = failed
+	b.s.Logger().Error("Closing transaction due to a failure: %v", e)
+	err = b.cleanStack.Cleanup(e)
+	err = errors.Join(err, b.backend.abort(b.id, b.path))
+	b.status = failed
 	return err
 }

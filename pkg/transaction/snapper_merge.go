@@ -39,26 +39,26 @@ import (
 
 // Merge performs a three way merge of snapshotted customizable paths applies
 // some required configuration for snapper and fstab.
-func (sn *btrfsTrans) Merge() (err error) {
-	defer func() { err = sn.checkCancelled(err) }()
-	if sn.status != started {
-		return fmt.Errorf("transaction '%d' is not started", sn.ID())
+func (b *btrfsTrans) Merge() (err error) {
+	defer func() { err = b.checkCancelled(err) }()
+	if b.status != started {
+		return fmt.Errorf("transaction '%d' is not started", b.ID())
 	}
 
-	sn.s.Logger().Info("Configure snapper")
-	err = sn.configureSnapper()
+	b.s.Logger().Info("Configure snapper")
+	err = b.configureSnapper()
 	if err != nil {
 		return fmt.Errorf("configuring snapper: %w", err)
 	}
 
-	sn.s.Logger().Info("Starting 3 way merge of snapshotted rw volumes")
-	err = sn.merge()
+	b.s.Logger().Info("Starting 3 way merge of snapshotted rw volumes")
+	err = b.merge()
 	if err != nil {
 		return fmt.Errorf("merging content of snapshotted rw volumes: %w", err)
 	}
 
-	sn.s.Logger().Info("Preparing fstab file")
-	err = sn.handleFstab()
+	b.s.Logger().Info("Preparing fstab file")
+	err = b.handleFstab()
 	if err != nil {
 		return fmt.Errorf("setting fstab file: %w", err)
 	}
@@ -66,17 +66,17 @@ func (sn *btrfsTrans) Merge() (err error) {
 }
 
 // handleFstab updates or creates fstab file including the new snapshots
-func (sn *btrfsTrans) handleFstab() (err error) {
-	if sn.status != started {
-		return fmt.Errorf("transaction '%d' is not started", sn.id)
+func (b *btrfsTrans) handleFstab() (err error) {
+	if b.status != started {
+		return fmt.Errorf("transaction '%d' is not started", b.id)
 	}
 
-	sn.s.Logger().Info("Updating fstab")
-	if ok, _ := vfs.Exists(sn.s.FS(), filepath.Join(sn.path, fstab.File)); ok {
-		return sn.updateFstab()
+	b.s.Logger().Info("Updating fstab")
+	if ok, _ := vfs.Exists(b.s.FS(), filepath.Join(b.path, fstab.File)); ok {
+		return b.updateFstab()
 	}
 
-	err = sn.createFstab()
+	err = b.createFstab()
 	if err != nil {
 		return fmt.Errorf("creating fstab: %w", err)
 	}
@@ -84,26 +84,26 @@ func (sn *btrfsTrans) handleFstab() (err error) {
 }
 
 // configureSnapper sets the snapper configuration for root and any snapshotted volume.
-func (sn *btrfsTrans) configureSnapper() error {
-	err := sn.snap.ConfigureRoot(sn.path, sn.maxSnapshots)
+func (b *btrfsTrans) configureSnapper() error {
+	err := b.snap.ConfigureRoot(b.path, b.maxSnapshots)
 	if err != nil {
 		return fmt.Errorf("setting root configuration: %w", err)
 	}
 
-	src := filepath.Join(sn.path, "../../")
-	target := filepath.Join(sn.path, snapper.SnapshotsPath)
-	err = vfs.MkdirAll(sn.s.FS(), target, vfs.DirPerm)
+	src := filepath.Join(b.path, "../../")
+	target := filepath.Join(b.path, snapper.SnapshotsPath)
+	err = vfs.MkdirAll(b.s.FS(), target, vfs.DirPerm)
 	if err != nil {
 		return fmt.Errorf("creating snapshots dir: %w", err)
 	}
 
-	err = sn.s.Mounter().Mount(src, target, "", []string{"bind"})
+	err = b.s.Mounter().Mount(src, target, "", []string{"bind"})
 	if err != nil {
 		return fmt.Errorf("mounting snapshots volume: %w", err)
 	}
 
-	sn.cleanStack.Push(func() error { return sn.s.Mounter().Unmount(target) })
-	err = sn.configureRWVolumes()
+	b.cleanStack.Push(func() error { return b.s.Mounter().Unmount(target) })
+	err = b.configureRWVolumes()
 	if err != nil {
 		return fmt.Errorf("configuring snapshotted subvolumes: %w", err)
 	}
@@ -111,10 +111,10 @@ func (sn *btrfsTrans) configureSnapper() error {
 }
 
 // configureRWVolumes sets the configuration for the nested snapshotted paths
-func (sn *btrfsTrans) configureRWVolumes() error {
+func (b *btrfsTrans) configureRWVolumes() error {
 	callback := func() error {
-		for _, rwVol := range sn.partitions.GetSnapshottedVolumes() {
-			err := sn.snap.CreateConfig("/", rwVol.Path)
+		for _, rwVol := range b.partitions.GetSnapshottedVolumes() {
+			err := b.snap.CreateConfig("/", rwVol.Path)
 			if err != nil {
 				return fmt.Errorf("creating config for '%s': %w", rwVol.Path, err)
 			}
@@ -123,56 +123,56 @@ func (sn *btrfsTrans) configureRWVolumes() error {
 			description := fmt.Sprintf("stock %s contents", rwVol.Path)
 			metadata := map[string]string{"stock": "true"}
 
-			_, err = sn.snap.CreateSnapshot("/", config, 0, false, description, metadata)
+			_, err = b.snap.CreateSnapshot("/", config, 0, false, description, metadata)
 			if err != nil {
 				return fmt.Errorf("creating snapshot '%s': %w", rwVol.Path, err)
 			}
 
-			if _, ok := sn.merges[rwVol.Path]; ok {
-				sn.merges[rwVol.Path].New = filepath.Join(sn.path, rwVol.Path)
+			if _, ok := b.merges[rwVol.Path]; ok {
+				b.merges[rwVol.Path].New = filepath.Join(b.path, rwVol.Path)
 			}
 		}
 		return nil
 	}
-	return chroot.ChrootedCallback(sn.s, sn.path, nil, callback, chroot.WithoutDefaultBinds())
+	return chroot.ChrootedCallback(b.s, b.path, nil, callback, chroot.WithoutDefaultBinds())
 }
 
 // merge runs a 3 way merge for snapshotted RW volumes.
 // User changes are always applied over OS changes. When both sides modified the
 // same file, user version wins and the conflict is reported to the user.
-func (sn *btrfsTrans) merge() (err error) {
+func (b *btrfsTrans) merge() (err error) {
 	var status, tmpDir string
 
-	for _, rwVol := range sn.partitions.GetSnapshottedVolumes() {
-		m := sn.merges[rwVol.Path]
+	for _, rwVol := range b.partitions.GetSnapshottedVolumes() {
+		m := b.merges[rwVol.Path]
 		if m == nil {
 			continue
 		}
 
-		tmpDir, err = vfs.TempDir(sn.s.FS(), "", "snapStatus")
+		tmpDir, err = vfs.TempDir(b.s.FS(), "", "snapStatus")
 		if err != nil {
 			return fmt.Errorf("failed creating temporary directory to store snapper output: %w", err)
 		}
 		defer func() {
-			e := sn.s.FS().RemoveAll(tmpDir)
+			e := b.s.FS().RemoveAll(tmpDir)
 			if err == nil {
 				err = e
 			}
 		}()
 
 		status = filepath.Join(tmpDir, fmt.Sprintf("snap_status_%s", snapper.ConfigName(rwVol.Path)))
-		err = sn.customChangesStatus(rwVol.Path, m, status)
+		err = b.customChangesStatus(rwVol.Path, m, status)
 		if err != nil {
 			return err
 		}
 
-		conflicts, err := sn.applyCustomChanges(status, rwVol.Path, m)
+		conflicts, err := b.applyCustomChanges(status, rwVol.Path, m)
 		if err != nil {
 			return err
 		}
 		if len(conflicts) > 0 {
 			conflictSummary := merge.FormatConflictSummary(rwVol.Path, conflicts)
-			sn.s.Logger().Warn("%s", conflictSummary)
+			b.s.Logger().Warn("%s", conflictSummary)
 		}
 	}
 	return nil
@@ -180,7 +180,7 @@ func (sn *btrfsTrans) merge() (err error) {
 
 // customChangesStatus checks the status between the old stock content and the current customized content
 // and stores the result in the given output file
-func (sn *btrfsTrans) customChangesStatus(volPath string, merge *Merge, output string) (err error) {
+func (b *btrfsTrans) customChangesStatus(volPath string, merge *Merge, output string) (err error) {
 	oldID, err := snapshotIDFromPath(merge.Old)
 	if err != nil {
 		return err
@@ -196,7 +196,7 @@ func (sn *btrfsTrans) customChangesStatus(volPath string, merge *Merge, output s
 		return err
 	}
 
-	err = sn.snap.Status(root, snapper.ConfigName(volPath), output, oldID, modifiedID)
+	err = b.snap.Status(root, snapper.ConfigName(volPath), output, oldID, modifiedID)
 	if err != nil {
 		return err
 	}
@@ -227,9 +227,9 @@ func userChangeTypeFromSnapper(c string) merge.ChangeType {
 // IS the OS defaults delta for that path. Deletes are buffered and applied
 // after the scan so their side-effects can't disturb later per-file checks.
 // Non-deletes are appended to the rsync files-from list as before.
-func (sn *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (conflicts []merge.Conflict, err error) {
-	sn.s.Logger().Debug("rw volume path: %s", rwVolPath)
-	statusF, err := sn.s.FS().OpenFile(status, os.O_RDONLY, vfs.FilePerm)
+func (b *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (conflicts []merge.Conflict, err error) {
+	b.s.Logger().Debug("rw volume path: %s", rwVolPath)
+	statusF, err := b.s.FS().OpenFile(status, os.O_RDONLY, vfs.FilePerm)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (sn *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (co
 	}()
 
 	syncFiles := filepath.Join(filepath.Dir(status), fmt.Sprintf("sync_%s", snapper.ConfigName(rwVolPath)))
-	syncF, err := sn.s.FS().OpenFile(syncFiles, os.O_CREATE|os.O_WRONLY, vfs.FilePerm)
+	syncF, err := b.s.FS().OpenFile(syncFiles, os.O_CREATE|os.O_WRONLY, vfs.FilePerm)
 	if err != nil {
 		return nil, fmt.Errorf("failed opening modified files list: %w", err)
 	}
@@ -281,9 +281,9 @@ func (sn *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (co
 			continue
 		}
 
-		osChange, ferr := merge.FileChange(sn.s.FS(), filepath.Join(m.Old, relPath), filepath.Join(m.New, relPath))
+		osChange, ferr := merge.FileChange(b.s.FS(), filepath.Join(m.Old, relPath), filepath.Join(m.New, relPath))
 		if ferr != nil {
-			sn.s.Logger().Warn("Could not compute OS change for %s: %v", relPath, ferr)
+			b.s.Logger().Warn("Could not compute OS change for %s: %v", relPath, ferr)
 		} else if osChange != "" {
 			conflicts = append(conflicts, merge.Conflict{
 				Path: relPath, UserChange: userChange, OSChange: osChange,
@@ -304,24 +304,24 @@ func (sn *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (co
 	}
 
 	for _, rel := range pendingDeletes {
-		if err = sn.s.FS().RemoveAll(filepath.Join(m.New, rel)); err != nil {
+		if err = b.s.FS().RemoveAll(filepath.Join(m.New, rel)); err != nil {
 			return nil, err
 		}
 	}
 
 	// Ensure rsync gets the raw path in testing environments
-	if s, e := sn.s.FS().RawPath(syncFiles); e == nil {
+	if s, e := b.s.FS().RawPath(syncFiles); e == nil {
 		syncFiles = s
 	}
 	syncFlags := append(rsync.DefaultFlags(), "--files-from", syncFiles)
 
-	sync := rsync.NewRsync(sn.s, rsync.WithContext(sn.ctx), rsync.WithFlags(syncFlags...))
+	sync := rsync.NewRsync(b.s, rsync.WithContext(b.ctx), rsync.WithFlags(syncFlags...))
 	if err = sync.SyncData(m.Modified, m.New, snapper.SnapshotsPath); err != nil {
 		return nil, err
 	}
 
-	slices.SortFunc(conflicts, func(a, b merge.Conflict) int {
-		return strings.Compare(a.Path, b.Path)
+	slices.SortFunc(conflicts, func(x, y merge.Conflict) int {
+		return strings.Compare(x.Path, y.Path)
 	})
 	return conflicts, nil
 }
@@ -355,9 +355,9 @@ func rootFromMerge(volPath string, merge *Merge) (string, error) {
 }
 
 // updateFstab updates the fstab file with the given transaction data
-func (sn *btrfsTrans) updateFstab() error {
+func (b *btrfsTrans) updateFstab() error {
 	var oldLines, newLines []fstab.Line
-	for _, part := range sn.partitions {
+	for _, part := range b.partitions {
 		if part.Hidden {
 			continue
 		}
@@ -365,7 +365,7 @@ func (sn *btrfsTrans) updateFstab() error {
 			if !rwVol.Snapshotted {
 				continue
 			}
-			subVol := filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, sn.id), rwVol.Path)
+			subVol := filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, b.id), rwVol.Path)
 			opts := rwVol.MountOpts
 			oldLines = append(oldLines, fstab.Line{MountPoint: rwVol.Path})
 			newLines = append(newLines, fstab.Line{
@@ -376,14 +376,14 @@ func (sn *btrfsTrans) updateFstab() error {
 			})
 		}
 	}
-	fstabFile := filepath.Join(sn.path, fstab.File)
-	return fstab.Update(sn.s, fstabFile, oldLines, newLines)
+	fstabFile := filepath.Join(b.path, fstab.File)
+	return fstab.Update(b.s, fstabFile, oldLines, newLines)
 }
 
 // createFstab creates the fstab file with the given transaction data
-func (sn *btrfsTrans) createFstab() error {
+func (b *btrfsTrans) createFstab() error {
 	var fstabLines []fstab.Line
-	for _, part := range sn.partitions {
+	for _, part := range b.partitions {
 		if part.Hidden {
 			continue
 		}
@@ -410,7 +410,7 @@ func (sn *btrfsTrans) createFstab() error {
 			var line fstab.Line
 
 			if rwVol.Snapshotted {
-				subVol = filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, sn.id), rwVol.Path)
+				subVol = filepath.Join(btrfs.TopSubVol, fmt.Sprintf(snapshotPathTmpl, b.id), rwVol.Path)
 			} else {
 				subVol = filepath.Join(btrfs.TopSubVol, rwVol.Path)
 			}
@@ -433,5 +433,5 @@ func (sn *btrfsTrans) createFstab() error {
 		}
 	}
 
-	return fstab.Write(sn.s, filepath.Join(sn.path, fstab.File), fstabLines)
+	return fstab.Write(b.s, filepath.Join(b.path, fstab.File), fstabLines)
 }
