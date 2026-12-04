@@ -19,6 +19,7 @@ package transaction
 
 import (
 	"context"
+	"errors"
 
 	"github.com/suse/elemental/v3/pkg/sys"
 )
@@ -44,7 +45,8 @@ func (sn snapperBackend) commit(id int, path string) error {
 	return sn.snap.SetDefault(path, id, map[string]string{updateProgress: ""})
 }
 
-func (sn snapperBackend) abort(_ int, path string) error {
-	// TODO delete snapshotted paths first, including the ones from other partitions
-	return sn.snap.DeleteByPath(path)
+// abort deletes the snapshot of the transaction, including the nested volumes, and the
+// snapshotted volumes in other partitions.
+func (sn snapperBackend) abort(id int, path string) error {
+	return errors.Join(sn.deleteOtherPartitionVolumes(id), sn.snap.DeleteByPath(path))
 }

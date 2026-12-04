@@ -257,6 +257,56 @@ var _ = Describe("Deployment", Label("deployment"), func() {
 		})
 	})
 
+	Describe("RWVolumes helpers", Label("rwvolumes"), func() {
+		It("returns only snapshotted volumes", func() {
+			vols := deployment.RWVolumes{
+				{Path: "/a", Snapshotted: true},
+				{Path: "/b"},
+				{Path: "/c", Snapshotted: true},
+			}
+			Expect(vols.SnapshottedVolumes()).To(Equal(deployment.RWVolumes{
+				{Path: "/a", Snapshotted: true},
+				{Path: "/c", Snapshotted: true},
+			}))
+		})
+		It("returns no volumes if none is snapshotted", func() {
+			vols := deployment.RWVolumes{{Path: "/a"}}
+			Expect(vols.SnapshottedVolumes()).To(BeEmpty())
+			Expect(deployment.RWVolumes{}.SnapshottedVolumes()).To(BeEmpty())
+		})
+		It("collects snapshotted volumes across partitions", func() {
+			parts := deployment.Partitions{
+				{RWVolumes: deployment.RWVolumes{{Path: "/a", Snapshotted: true}, {Path: "/b"}}},
+				{RWVolumes: deployment.RWVolumes{{Path: "/c"}}},
+				{},
+				{RWVolumes: deployment.RWVolumes{{Path: "/d", Snapshotted: true}}},
+			}
+			Expect(parts.GetSnapshottedVolumes()).To(Equal(deployment.RWVolumes{
+				{Path: "/a", Snapshotted: true},
+				{Path: "/d", Snapshotted: true},
+			}))
+			Expect(deployment.Partitions{}.GetSnapshottedVolumes()).To(BeEmpty())
+		})
+		It("sorts volumes deepest first with alphabetical tie-breaker", func() {
+			vols := deployment.RWVolumes{
+				{Path: "/"},
+				{Path: "/var"},
+				{Path: "/var/lib/x/"},
+				{Path: "/opt"},
+				{Path: "/var/lib"},
+				{Path: "/a/b"},
+			}
+			vols.DeepestFirst()
+			paths := []string{}
+			for _, v := range vols {
+				paths = append(paths, v.Path)
+			}
+			Expect(paths).To(Equal([]string{
+				"/var/lib/x/", "/a/b", "/var/lib", "/opt", "/var", "/",
+			}))
+		})
+	})
+
 	Describe("Deployment utilities", Label("yaml"), func() {
 		It("Un/marshals FileSystem", func() {
 			filesystems := []string{"btrfs", "xfs", "ext2", "ext4", "vfat"}

@@ -555,3 +555,52 @@ var _ = Describe("SnapperTransaction operations", Label("transaction"), func() {
 		})
 	})
 })
+
+var _ = Describe("SnapperTransaction rollback", Label("transaction"), func() {
+	const (
+		snapshot = "/.snapshots/5/snapshot"
+		dataTmp  = "/tmp/elemental_generic"
+	)
+	var trans transaction.Transaction
+	BeforeEach(func() {
+		snapperContextMock()
+		initSnapperUpgrade("/")
+		initPartitionMounter()
+		sn = transaction.NewSnapperT(ctx, s)
+		trans = startUpgradeTransaction()
+		// Snapshotted volume created in a partition other than the system one
+		pm.onMount = func(target string) {
+			Expect(vfs.MkdirAll(tfs, filepath.Join(target, ".snapshots/5/snapshot/home"), vfs.DirPerm)).To(Succeed())
+		}
+	})
+	AfterEach(func() {
+		cleanup()
+	})
+	It("deletes the snapshot and the snapshotted volumes in other partitions", func() {
+		Expect(trans.Rollback(fmt.Errorf("some error"))).To(MatchError("some error"))
+		Expect(runner.MatchMilestones([][]string{
+			{"btrfs", "subvolume", "delete", "-c", "-R", dataTmp + "/.snapshots/5/snapshot/home"},
+			{"btrfs", "subvolume", "delete", "-c", "-R", snapshot},
+		})).To(Succeed())
+		// Nested volumes are deleted by snapper backend together with the snapshot
+		Expect(runner.IncludesCmds([][]string{{"btrfs", "subvolume", "delete", "-c", "-R", snapshot + "/etc"}})).NotTo(Succeed())
+		Expect(vfs.Exists(tfs, dataTmp)).To(BeFalse())
+	})
+	It("deletes the snapshot even if deleting volumes in other partitions fails", func() {
+		sideEffects["btrfs"] = func(args ...string) ([]byte, error) {
+			if slices.Contains(args, "delete") && filepath.Base(args[len(args)-1]) == "home" {
+				return nil, fmt.Errorf("delete failed")
+			}
+			return runner.ReturnValue, runner.ReturnError
+		}
+		err := trans.Rollback(fmt.Errorf("some error"))
+		Expect(err).To(MatchError(ContainSubstring("deleting subvolume '" + dataTmp + "/.snapshots/5/snapshot/home'")))
+		Expect(runner.IncludesCmds([][]string{{"btrfs", "subvolume", "delete", "-c", "-R", snapshot}})).To(Succeed())
+	})
+	It("does not touch other partitions if no volume was created", func() {
+		pm.onMount = nil
+		Expect(trans.Rollback(fmt.Errorf("some error"))).To(MatchError("some error"))
+		Expect(runner.IncludesCmds([][]string{{"btrfs", "subvolume", "delete", "-c", "-R", snapshot}})).To(Succeed())
+		Expect(runner.IncludesCmds([][]string{{"btrfs", "subvolume", "delete", "-c", "-R", dataTmp}})).NotTo(Succeed())
+	})
+})

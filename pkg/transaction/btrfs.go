@@ -19,6 +19,7 @@ package transaction
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -456,4 +457,111 @@ func (b *btrfsT) createSnapshot(baseID int) (int, string, error) {
 		return 0, "", err
 	}
 	return newID, filepath.Join(b.rootDir, fmt.Sprintf(snapshotPathTmpl, newID)), nil
+}
+
+// deleteNestedVolumes deletes the snapshotted volumes of the system partition, which are nested
+// in the snapshot of the transaction at the given path.
+func (bc *btrfsContext) deleteNestedVolumes(path string) (err error) {
+	for _, part := range bc.partitions {
+		if part.Role != deployment.System {
+			continue
+		}
+		paths := bc.existingVolumes(path, part.RWVolumes.SnapshottedVolumes())
+		if len(paths) == 0 {
+			continue
+		}
+		// The snapshot is read-only if the transaction was already locked, a volume can't be
+		// deleted from a read-only parent
+		if e := btrfs.SetReadOnly(bc.s, path, false); e != nil {
+			return errors.Join(err, e)
+		}
+		err = errors.Join(err, bc.deleteSubvolumes(paths))
+	}
+	return err
+}
+
+// deleteOtherPartitionVolumes deletes the snapshotted volumes of the given transaction that
+// are in partitions other than the system one. The partitions are expected to be unmounted
+// from the transaction, hence they are temporarily mounted.
+func (bc *btrfsContext) deleteOtherPartitionVolumes(id int) (err error) {
+	for _, part := range bc.partitions {
+		if part.Role == deployment.System {
+			continue
+		}
+		err = errors.Join(err, bc.deletePartitionVolumes(part, id))
+	}
+	return err
+}
+
+// deletePartitionVolumes deletes the given volumes of the transaction, including the
+// transaction directory, from the given partition.
+func (bc *btrfsContext) deletePartitionVolumes(part *deployment.Partition, id int) (err error) {
+	vols := part.RWVolumes.SnapshottedVolumes()
+	if len(vols) == 0 {
+		return nil
+	}
+
+	bPart := bc.hwPartitions.GetByUUID(part.UUID)
+	if bPart == nil {
+		return fmt.Errorf("partition '%s' not found", part.UUID)
+	}
+	mountPoint, err := vfs.TempDir(bc.s.FS(), "", "elemental_"+part.Role.String())
+	if err != nil {
+		return fmt.Errorf("creating a temporary directory: %w", err)
+	}
+	defer func() {
+		// Not a recursive removal on purpose, if the partition is still mounted it must not be wiped
+		if e := bc.s.FS().Remove(mountPoint); e != nil {
+			err = errors.Join(err, fmt.Errorf("removing temporary directory '%s': %w", mountPoint, e))
+		}
+	}()
+	err = bc.s.Mounter().Mount(bPart.Path, mountPoint, "", []string{"rw"})
+	if err != nil {
+		return fmt.Errorf("mounting partition '%s': %w", part.UUID, err)
+	}
+	defer func() {
+		if e := bc.s.Mounter().Unmount(mountPoint); e != nil {
+			err = errors.Join(err, fmt.Errorf("unmounting '%s': %w", mountPoint, e))
+		}
+	}()
+
+	// The transaction directory and its snapshot path are plain directories in these partitions
+	trDir := filepath.Join(mountPoint, filepath.Dir(fmt.Sprintf(snapshotPathTmpl, id)))
+	snapshot := filepath.Join(mountPoint, fmt.Sprintf(snapshotPathTmpl, id))
+	err = bc.deleteSubvolumes(bc.existingVolumes(snapshot, vols))
+	if err != nil {
+		return err
+	}
+	err = bc.s.FS().RemoveAll(trDir)
+	if err != nil {
+		return fmt.Errorf("removing transaction directory '%s': %w", trDir, err)
+	}
+	return nil
+}
+
+// existingVolumes returns the paths of the given volumes under the given root which exist,
+// non existing ones are skipped, e.g. the transaction failed before creating them.
+func (bc *btrfsContext) existingVolumes(root string, vols deployment.RWVolumes) []string {
+	var paths []string
+
+	vols.DeepestFirst()
+
+	for _, rwVol := range vols {
+		volPath := filepath.Join(root, rwVol.Path)
+		if ok, _ := vfs.Exists(bc.s.FS(), volPath); ok {
+			paths = append(paths, volPath)
+		}
+	}
+	return paths
+}
+
+// deleteSubvolumes deletes all the given subvolumes, even if some deletion fails.
+func (bc *btrfsContext) deleteSubvolumes(paths []string) (err error) {
+	for _, path := range paths {
+		bc.s.Logger().Debug("Deleting snapshotted subvolume '%s'", path)
+		if e := btrfs.DeleteSubvolume(bc.s, path); e != nil {
+			err = errors.Join(err, fmt.Errorf("deleting subvolume '%s': %w", path, e))
+		}
+	}
+	return err
 }

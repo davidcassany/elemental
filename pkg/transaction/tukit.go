@@ -19,6 +19,7 @@ package transaction
 
 import (
 	"context"
+	"errors"
 
 	"github.com/suse/elemental/v3/pkg/sys"
 	"github.com/suse/elemental/v3/pkg/tukit"
@@ -55,10 +56,13 @@ func (t tukitBackend) commit(id int, path string) error {
 	return t.tk.Close(t.ctx, id)
 }
 
+// abort deletes the snapshot of the transaction. Tukit does not delete the snapshotted volumes
+// nested in the snapshot, neither the ones in other partitions, hence they are deleted first.
+// All the deletions are attempted, even if some of them fail, and all the errors are returned.
 func (t tukitBackend) abort(id int, path string) error {
+	err := errors.Join(t.deleteNestedVolumes(path), t.deleteOtherPartitionVolumes(id))
 	if id > 1 {
-		// TODO delete snapshotted paths first.
-		return t.tk.Abort(t.ctx, id)
+		return errors.Join(err, t.tk.Abort(t.ctx, id))
 	}
-	return t.snap.DeleteByPath(path)
+	return errors.Join(err, t.snap.DeleteByPath(path))
 }
