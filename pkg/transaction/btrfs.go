@@ -342,10 +342,14 @@ func (b *btrfsTrans) createSnapshottedVolWithMerge(root string, target string, r
 		return nil, fmt.Errorf("creating the pre-transaction snapshot for volume '%s': %w", rwVol.Path, err)
 	}
 	oldStockPath := filepath.Join(root, rwVol.Path, fmt.Sprintf(snapshotPathTmpl, stock[0]))
-	err = btrfs.CreateSnapshot(b.s, target, oldStockPath, !rwVol.NoCopyOnWrite)
-	if err != nil {
-		return nil, fmt.Errorf("creating the snapshotted volume '%s': %w", rwVol.Path, err)
-	}
+
+	// TODO this volume creation is what tukit expects to be created as part of a snapper create call
+	// through a snapper plugin.
+
+	// err = btrfs.CreateSnapshot(b.s, target, oldStockPath, !rwVol.NoCopyOnWrite)
+	// if err != nil {
+	// 	return nil, fmt.Errorf("creating the snapshotted volume '%s': %w", rwVol.Path, err)
+	// }
 	return &Merge{
 		Old:      oldStockPath,
 		Modified: filepath.Join(root, rwVol.Path, fmt.Sprintf(snapshotPathTmpl, preID)),
@@ -356,10 +360,13 @@ func (b *btrfsTrans) createSnapshottedVolWithMerge(root string, target string, r
 // a mergeable volume and if no base snapshot is defined (e.g. install time) it just creates a new volume.
 func (b *btrfsTrans) createSnapshottedVol(baseID int, rwVol deployment.RWVolume, path string, basePath string) (*Merge, error) {
 	fullVolPath := filepath.Join(path, rwVol.Path)
-	err := b.s.FS().RemoveAll(fullVolPath)
-	if err != nil {
-		return nil, fmt.Errorf("clearing the new subvolume path '%s': %w", fullVolPath, err)
-	}
+
+	// TODO Cannot clear the path if the subvolume is already created by a plugin
+
+	// err := b.s.FS().RemoveAll(fullVolPath)
+	// if err != nil {
+	// 	return nil, fmt.Errorf("clearing the new subvolume path '%s': %w", fullVolPath, err)
+	// }
 	if baseID > 0 {
 		merge, err := b.createSnapshottedVolWithMerge(basePath, fullVolPath, rwVol)
 		if err != nil {
@@ -367,10 +374,14 @@ func (b *btrfsTrans) createSnapshottedVol(baseID int, rwVol deployment.RWVolume,
 		}
 		return merge, nil
 	}
-	err = btrfs.CreateSubvolume(b.s, fullVolPath, !rwVol.NoCopyOnWrite)
-	if err != nil {
-		return nil, fmt.Errorf("creating subvolume: %w", err)
-	}
+
+	// TODO this volume creation is what tukit expects to be created as part of a snapper create call
+	// through a snapper plugin.
+
+	// err = btrfs.CreateSubvolume(b.s, fullVolPath, !rwVol.NoCopyOnWrite)
+	// if err != nil {
+	// 	return nil, fmt.Errorf("creating subvolume: %w", err)
+	// }
 	return nil, nil
 }
 

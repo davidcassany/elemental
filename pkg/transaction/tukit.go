@@ -20,6 +20,7 @@ package transaction
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/suse/elemental/v3/pkg/sys"
 	"github.com/suse/elemental/v3/pkg/tukit"
@@ -52,6 +53,11 @@ func (t tukitBackend) open(baseID int, desc string) (int, error) {
 func (t tukitBackend) commit(id int, path string) error {
 	if id == 1 {
 		return t.snap.SetDefault(path, id, map[string]string{updateProgress: ""})
+	}
+	// TODO properly understand why this is needed
+	err := t.snap.SetPermissions(path, id, true)
+	if err != nil {
+		return fmt.Errorf("setting snapshot as read-write before closing: %w", err)
 	}
 	return t.tk.Close(t.ctx, id)
 }
