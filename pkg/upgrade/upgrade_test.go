@@ -32,7 +32,6 @@ import (
 	"github.com/suse/elemental/v3/pkg/sys"
 	sysmock "github.com/suse/elemental/v3/pkg/sys/mock"
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
-	"github.com/suse/elemental/v3/pkg/transaction"
 	transmock "github.com/suse/elemental/v3/pkg/transaction/mock"
 	"github.com/suse/elemental/v3/pkg/upgrade"
 )
@@ -52,12 +51,12 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 	var d *deployment.Deployment
 	var u *upgrade.Upgrader
 	var t *transmock.Transactioner
-	var trans *transaction.Transaction
+	var trans *transmock.Transaction
 
 	BeforeEach(func() {
 		var err error
 		syscall = &sysmock.Syscall{}
-		t = &transmock.Transactioner{}
+		t = transmock.NewTransactioner()
 		runner = sysmock.NewRunner()
 		mounter = sysmock.NewMounter()
 		fs, cleanup, err = sysmock.TestFS(map[string]any{
@@ -81,14 +80,14 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 		d.OverlayTree = deployment.NewDirSrc("/opt/overlaytree")
 		d.CfgScript = "/opt/config.sh"
 		Expect(d.Sanitize(s, deployment.CheckDiskDevice)).To(Succeed())
-		u = upgrade.New(context.Background(), s, upgrade.WithTransaction(t), upgrade.WithBootManager(firmware.NewEfiBootManager(s)))
+		u = upgrade.New(context.Background(), s, upgrade.WithSnapshotter(t), upgrade.WithBootManager(firmware.NewEfiBootManager(s)))
 
-		trans = &transaction.Transaction{
-			ID:   2,
-			Path: "/snapshot/path",
+		trans = &transmock.Transaction{
+			TransID:   2,
+			TransPath: "/snapshot/path",
+			SrcDigest: "imagedigest",
 		}
 		t.Trans = trans
-		t.SrcDigest = "imagedigest"
 	})
 	AfterEach(func() {
 		cleanup()
@@ -101,47 +100,33 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 			{"/etc/elemental/config.sh"},
 		}))
 	})
-	It("fails on transaction initialization", func() {
-		t.InitErr = fmt.Errorf("init failed")
-		err := u.Upgrade(d)
-		Expect(err).To(HaveOccurred())
-		Expect(err).To(MatchError("initializing transaction: init failed"))
-		Expect(t.RollbackCalled()).To(BeFalse())
-	})
 	It("fails on transaction start", func() {
 		t.StartErr = fmt.Errorf("start failed")
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("starting transaction: start failed"))
-		Expect(t.RollbackCalled()).To(BeFalse())
+		Expect(trans.RollbackCalled()).To(BeFalse())
 	})
 	It("fails on image sync", func() {
-		t.UpgradeHelper.SyncError = fmt.Errorf("failed sync")
+		trans.SyncErr = fmt.Errorf("failed sync")
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("syncing OS image content: failed sync"))
-		Expect(t.RollbackCalled()).To(BeTrue())
+		Expect(trans.RollbackCalled()).To(BeTrue())
 	})
 	It("fails on image merge", func() {
-		t.UpgradeHelper.MergeError = fmt.Errorf("failed merge")
+		trans.MergeErr = fmt.Errorf("failed merge")
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("merging RW volumes: failed merge"))
-		Expect(t.RollbackCalled()).To(BeTrue())
-	})
-	It("fails on fstab update", func() {
-		t.UpgradeHelper.FstabError = fmt.Errorf("failed fstab update")
-		err := u.Upgrade(d)
-		Expect(err).To(HaveOccurred())
-		Expect(err).To(MatchError("updating fstab: failed fstab update"))
-		Expect(t.RollbackCalled()).To(BeTrue())
+		Expect(trans.RollbackCalled()).To(BeTrue())
 	})
 	It("fails on locking snapshot", func() {
-		t.UpgradeHelper.LockError = fmt.Errorf("failed lock")
+		trans.LockErr = fmt.Errorf("failed lock")
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("locking transaction '2': failed lock"))
-		Expect(t.RollbackCalled()).To(BeTrue())
+		Expect(trans.RollbackCalled()).To(BeTrue())
 	})
 	It("fails on unpacking overlay", func() {
 		runner.SideEffect = func(cmd string, args ...string) ([]byte, error) {
@@ -157,7 +142,7 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("unpacking overlay tree: failed to sync overlay tree"))
-		Expect(t.RollbackCalled()).To(BeTrue())
+		Expect(trans.RollbackCalled()).To(BeTrue())
 	})
 	It("fails on config script execution", func() {
 		runner.SideEffect = func(cmd string, args ...string) ([]byte, error) {
@@ -171,11 +156,11 @@ var _ = Describe("Upgrade", Label("upgrade"), func() {
 		Expect(err).To(MatchError("executing configuration hook: failed hook"))
 	})
 	It("fails on transaction commit", func() {
-		t.CommitErr = fmt.Errorf("commit failed")
+		trans.CommitErr = fmt.Errorf("commit failed")
 		err := u.Upgrade(d)
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("committing transaction: commit failed"))
-		Expect(t.RollbackCalled()).To(BeTrue())
+		Expect(trans.RollbackCalled()).To(BeTrue())
 	})
 	It("creates an efi boot entry", func() {
 		efiBootMgrCalled := false

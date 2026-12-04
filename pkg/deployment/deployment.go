@@ -19,6 +19,7 @@ package deployment
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -576,13 +577,43 @@ func NetbootKernelCmdline(url string) string {
 func (p Partitions) GetSnapshottedVolumes() RWVolumes {
 	var volumes RWVolumes
 	for _, part := range p {
-		for _, rwVol := range part.RWVolumes {
-			if rwVol.Snapshotted {
-				volumes = append(volumes, rwVol)
-			}
-		}
+		volumes = append(volumes, part.RWVolumes.SnapshottedVolumes()...)
 	}
 	return volumes
+}
+
+// SnapshottedVolumes returns the snapshotted volumes of the given volumes list.
+func (rwVols RWVolumes) SnapshottedVolumes() RWVolumes {
+	var vols RWVolumes
+	for _, rwVol := range rwVols {
+		if rwVol.Snapshotted {
+			vols = append(vols, rwVol)
+		}
+	}
+	return vols
+}
+
+// DeepestFirst returns the given volumes sorted by path depth.
+func (rwVols RWVolumes) DeepestFirst() {
+	pathDepth := func(cleanedPath string) int {
+		if cleanedPath == "/" || cleanedPath == "." {
+			return 0
+		}
+		trimmed := strings.TrimPrefix(cleanedPath, "/")
+		return strings.Count(trimmed, "/") + 1
+	}
+
+	slices.SortFunc(rwVols, func(a, b RWVolume) int {
+		cleanA := filepath.Clean(a.Path)
+		cleanB := filepath.Clean(b.Path)
+
+		if c := cmp.Compare(pathDepth(cleanB), pathDepth(cleanA)); c != 0 {
+			return c
+		}
+
+		// Deterministic tie-breaker for paths at the same depth
+		return cmp.Compare(cleanA, cleanB)
+	})
 }
 
 type SanitizeDeployment func(*sys.System, *Deployment) error

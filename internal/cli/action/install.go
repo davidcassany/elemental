@@ -91,7 +91,7 @@ func initInstaller(ctx context.Context, s *sys.System, d *deployment.Deployment,
 		return nil, err
 	}
 
-	snapshotter, err := transaction.New(ctx, s, d, d.Snapshotter.Name)
+	snapshotter, err := transaction.New(ctx, s, d.Snapshotter.Name)
 	if err != nil {
 		s.Logger().Error("Parsing snapshotter config failed")
 		return nil, err
@@ -138,7 +138,7 @@ func setBootloader(s *sys.System, d *deployment.Deployment, bootloaderType, cmdl
 	if d.BootConfig == nil {
 		d.BootConfig = &deployment.BootConfig{}
 	}
-	if bootloaderType != bootloader.BootNone {
+	if bootloaderType != "" {
 		d.BootConfig.Bootloader = bootloaderType
 	}
 
