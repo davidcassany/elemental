@@ -23,7 +23,7 @@ import (
 )
 
 // Commit closes the current transaction
-func (sn *snapperTrans) Commit(cleanup func() error) (err error) {
+func (sn *btrfsTrans) Commit(cleanup func() error) (err error) {
 	defer func() { err = sn.checkCancelled(err) }()
 
 	if sn.status != started {
@@ -61,7 +61,7 @@ func (sn *snapperTrans) Commit(cleanup func() error) (err error) {
 
 // Rollback closes the given in progress transaction by deleting the
 // associated resources. This is a cleanup method in case occurs during a transaction.
-func (sn *snapperTrans) Rollback(e error) (err error) {
+func (sn *btrfsTrans) Rollback(e error) (err error) {
 	if sn.status == committed {
 		sn.s.Logger().Warn("cannot rollback a committed transaction")
 		return e

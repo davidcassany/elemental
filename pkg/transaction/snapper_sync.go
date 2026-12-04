@@ -29,7 +29,7 @@ import (
 // SyncImage syncs the given image tree to given transaction. For the first transaction all content
 // is synced regardless if some paths are under a persistent path or not. On upgrades it only syncs the immutable
 // content and snapshotted paths.
-func (sn *snapperTrans) SyncImage(imgSrc *deployment.ImageSource, opts ...unpack.Opt) (err error) {
+func (sn *btrfsTrans) SyncImage(imgSrc *deployment.ImageSource, opts ...unpack.Opt) (err error) {
 	defer func() { err = sn.checkCancelled(err) }()
 
 	if sn.status != started {
@@ -56,7 +56,7 @@ func (sn *snapperTrans) SyncImage(imgSrc *deployment.ImageSource, opts ...unpack
 // syncSnapshotExcludes sets the excluded directories for the image source sync.
 // non snapshotted rw volumes are excluded on upgrades, but included for the very first
 // snapshots at installation time.
-func (sn *snapperTrans) syncSnapshotExcludes(fullSync bool) []string {
+func (sn *btrfsTrans) syncSnapshotExcludes(fullSync bool) []string {
 	excludes := []string{filepath.Join("/", snapper.SnapshotsPath)}
 	for _, part := range sn.partitions {
 		if !fullSync && part.Role != deployment.System && part.MountPoint != "" {
@@ -75,7 +75,7 @@ func (sn *snapperTrans) syncSnapshotExcludes(fullSync bool) []string {
 
 // syncSnapshotDeleteExcludes sets the protected paths at sync destination. RW volume
 // paths can't be deleted as part of sync, as they are likely to be mountpoints.
-func (sn *snapperTrans) syncSnapshotDeleteExcludes() []string {
+func (sn *btrfsTrans) syncSnapshotDeleteExcludes() []string {
 	excludes := []string{filepath.Join("/", snapper.SnapshotsPath)}
 	for _, part := range sn.partitions {
 		if part.Role != deployment.System && part.MountPoint != "" {

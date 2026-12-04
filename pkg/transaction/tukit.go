@@ -29,7 +29,7 @@ import (
 func NewTukitT(ctx context.Context, s *sys.System) Transactioner {
 	bc := newBtrfsContext(ctx, s)
 	bc.backend = tukitBackend{btrfsContext: bc, tk: tukit.New(s)}
-	return &snapperT{btrfsContext: bc}
+	return &btrfsT{btrfsContext: bc}
 }
 
 // tukitBackend is the btrfsBackend relying on tukit to manage the transaction snapshots.

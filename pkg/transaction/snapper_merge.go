@@ -39,7 +39,7 @@ import (
 
 // Merge performs a three way merge of snapshotted customizable paths applies
 // some required configuration for snapper and fstab.
-func (sn *snapperTrans) Merge() (err error) {
+func (sn *btrfsTrans) Merge() (err error) {
 	defer func() { err = sn.checkCancelled(err) }()
 	if sn.status != started {
 		return fmt.Errorf("transaction '%d' is not started", sn.ID())
@@ -66,7 +66,7 @@ func (sn *snapperTrans) Merge() (err error) {
 }
 
 // handleFstab updates or creates fstab file including the new snapshots
-func (sn *snapperTrans) handleFstab() (err error) {
+func (sn *btrfsTrans) handleFstab() (err error) {
 	if sn.status != started {
 		return fmt.Errorf("transaction '%d' is not started", sn.id)
 	}
@@ -84,7 +84,7 @@ func (sn *snapperTrans) handleFstab() (err error) {
 }
 
 // configureSnapper sets the snapper configuration for root and any snapshotted volume.
-func (sn *snapperTrans) configureSnapper() error {
+func (sn *btrfsTrans) configureSnapper() error {
 	err := sn.snap.ConfigureRoot(sn.path, sn.maxSnapshots)
 	if err != nil {
 		return fmt.Errorf("setting root configuration: %w", err)
@@ -111,7 +111,7 @@ func (sn *snapperTrans) configureSnapper() error {
 }
 
 // configureRWVolumes sets the configuration for the nested snapshotted paths
-func (sn *snapperTrans) configureRWVolumes() error {
+func (sn *btrfsTrans) configureRWVolumes() error {
 	callback := func() error {
 		for _, rwVol := range sn.partitions.GetSnapshottedVolumes() {
 			err := sn.snap.CreateConfig("/", rwVol.Path)
@@ -140,7 +140,7 @@ func (sn *snapperTrans) configureRWVolumes() error {
 // merge runs a 3 way merge for snapshotted RW volumes.
 // User changes are always applied over OS changes. When both sides modified the
 // same file, user version wins and the conflict is reported to the user.
-func (sn *snapperTrans) merge() (err error) {
+func (sn *btrfsTrans) merge() (err error) {
 	var status, tmpDir string
 
 	for _, rwVol := range sn.partitions.GetSnapshottedVolumes() {
@@ -180,7 +180,7 @@ func (sn *snapperTrans) merge() (err error) {
 
 // customChangesStatus checks the status between the old stock content and the current customized content
 // and stores the result in the given output file
-func (sn *snapperTrans) customChangesStatus(volPath string, merge *Merge, output string) (err error) {
+func (sn *btrfsTrans) customChangesStatus(volPath string, merge *Merge, output string) (err error) {
 	oldID, err := snapshotIDFromPath(merge.Old)
 	if err != nil {
 		return err
@@ -227,7 +227,7 @@ func userChangeTypeFromSnapper(c string) merge.ChangeType {
 // IS the OS defaults delta for that path. Deletes are buffered and applied
 // after the scan so their side-effects can't disturb later per-file checks.
 // Non-deletes are appended to the rsync files-from list as before.
-func (sn *snapperTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (conflicts []merge.Conflict, err error) {
+func (sn *btrfsTrans) applyCustomChanges(status, rwVolPath string, m *Merge) (conflicts []merge.Conflict, err error) {
 	sn.s.Logger().Debug("rw volume path: %s", rwVolPath)
 	statusF, err := sn.s.FS().OpenFile(status, os.O_RDONLY, vfs.FilePerm)
 	if err != nil {
@@ -355,7 +355,7 @@ func rootFromMerge(volPath string, merge *Merge) (string, error) {
 }
 
 // updateFstab updates the fstab file with the given transaction data
-func (sn *snapperTrans) updateFstab() error {
+func (sn *btrfsTrans) updateFstab() error {
 	var oldLines, newLines []fstab.Line
 	for _, part := range sn.partitions {
 		if part.Hidden {
@@ -381,7 +381,7 @@ func (sn *snapperTrans) updateFstab() error {
 }
 
 // createFstab creates the fstab file with the given transaction data
-func (sn *snapperTrans) createFstab() error {
+func (sn *btrfsTrans) createFstab() error {
 	var fstabLines []fstab.Line
 	for _, part := range sn.partitions {
 		if part.Hidden {
