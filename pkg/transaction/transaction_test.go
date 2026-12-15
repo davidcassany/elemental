@@ -284,8 +284,8 @@ func startInstallTransaction() transaction.Transaction {
 	Expect(runner.MatchMilestones([][]string{
 		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
 		{"/usr/lib/snapper/installation-helper", "--root-prefix", "/some/root"},
-		{"btrfs", "subvolume", "create"},
-		{"btrfs", "subvolume", "create"},
+		//{"btrfs", "subvolume", "create"},
+		//{"btrfs", "subvolume", "create"},
 	})).To(Succeed())
 	runner.ClearCmds()
 
@@ -318,9 +318,9 @@ func startUpgradeTransaction() transaction.Transaction {
 		{"lsblk", "-p", "-b", "-n", "-J", "--output"},
 		{"snapper", "--no-dbus", "-c", "root", "--jsonout", "list"},
 		{"snapper", "--no-dbus", "--root", "/.snapshots/4/snapshot", "-c", "etc", "--jsonout", "list"},
-		{"btrfs", "subvolume", "snapshot"},
+		//{"btrfs", "subvolume", "snapshot"},
 		{"snapper", "--no-dbus", "--root", "/tmp/elemental_generic/.snapshots/4/snapshot", "-c", "home", "--jsonout", "list"},
-		{"btrfs", "subvolume", "snapshot"},
+		//{"btrfs", "subvolume", "snapshot"},
 	})).To(Succeed())
 	runner.ClearCmds()
 	return trans

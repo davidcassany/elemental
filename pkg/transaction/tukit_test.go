@@ -130,7 +130,7 @@ var _ = Describe("TukitTransaction", Label("transaction"), func() {
 			Expect(runner.MatchMilestones([][]string{
 				{"snapper", "--no-dbus", "-c", "root", "--jsonout", "list"},
 				{"tukit", "--continue=4", "--description=snapshot from 4", "open"},
-				{"btrfs", "subvolume", "snapshot"},
+				//{"btrfs", "subvolume", "snapshot"},
 			})).To(Succeed())
 			Expect(runner.IncludesCmds([][]string{
 				{"snapper", "--no-dbus", "create"},

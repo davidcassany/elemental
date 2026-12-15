@@ -30,6 +30,7 @@ import (
 	"github.com/suse/elemental/v3/pkg/btrfs"
 	"github.com/suse/elemental/v3/pkg/cleanstack"
 	"github.com/suse/elemental/v3/pkg/deployment"
+	"github.com/suse/elemental/v3/pkg/flock"
 	"github.com/suse/elemental/v3/pkg/snapper"
 	"github.com/suse/elemental/v3/pkg/sys"
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
@@ -50,6 +51,7 @@ type btrfsContext struct {
 	backend      btrfsBackend
 	maxSnapshots int
 
+	lock         *flock.FLock
 	partitions   deployment.Partitions
 	hwPartitions block.PartitionList
 	rootDir      string
@@ -99,6 +101,16 @@ func (b *btrfsT) Start(d *deployment.Deployment) (trans Transaction, err error) 
 
 	b.s.Logger().Info("Starting a btrfs transaction")
 
+	b.lock, err = flock.AcquireMarker(flock.WithSystem(b.s))
+	if err != nil {
+		return nil, fmt.Errorf("getting transaction lock: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, b.lock.Release())
+		}
+	}()
+
 	err = b.init(d)
 	if err != nil {
 		return nil, err
@@ -110,11 +122,12 @@ func (b *btrfsT) Start(d *deployment.Deployment) (trans Transaction, err error) 
 		cleanStack:   cleanstack.NewCleanStack(),
 		status:       started,
 	}
+	tr.cleanStack.Push(func() error { return b.lock.Release() })
 
 	b.s.Logger().Info("Creating new snapshot")
 	tr.id, tr.path, err = b.createSnapshot(b.defaultID)
 	if err != nil {
-		return nil, fmt.Errorf("creating new snapshot: %w", err)
+		return nil, errors.Join(fmt.Errorf("creating new snapshot: %w", err), tr.cleanStack.Cleanup(nil))
 	}
 
 	b.s.Logger().Info("Setting RW subvolumes")
