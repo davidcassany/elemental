@@ -30,6 +30,7 @@ import (
 	"github.com/suse/elemental/v3/pkg/deployment"
 	"github.com/suse/elemental/v3/pkg/firmware"
 	"github.com/suse/elemental/v3/pkg/sys"
+	"github.com/suse/elemental/v3/pkg/transaction"
 	"github.com/suse/elemental/v3/pkg/unpack"
 	"github.com/suse/elemental/v3/pkg/upgrade"
 )
@@ -66,10 +67,16 @@ func Upgrade(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
+	snapshotter, err := transaction.New(ctx, s, d.Snapshotter.Name)
+	if err != nil {
+		return fmt.Errorf("parsing snapshotter config: %w", err)
+	}
+
 	manager := firmware.NewEfiBootManager(s)
 	upgrader := upgrade.New(
 		ctxCancel, s, upgrade.WithBootloader(bootloader), upgrade.WithBootManager(manager),
 		upgrade.WithUnpackOpts(unpack.WithVerify(args.Verify), unpack.WithLocal(args.Local)),
+		upgrade.WithSnapshotter(snapshotter),
 	)
 
 	err = upgrader.Upgrade(d)

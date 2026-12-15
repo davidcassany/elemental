@@ -35,3 +35,7 @@ func (r *systemCall) Chroot(path string) error {
 func (r *systemCall) Chdir(path string) error {
 	return syscall.Chdir(path)
 }
+
+func (r *systemCall) Flock(fd int, how int) error {
+	return syscall.Flock(fd, how)
+}

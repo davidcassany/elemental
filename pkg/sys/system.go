@@ -45,6 +45,7 @@ type Runner interface {
 type Syscall interface {
 	Chroot(string) error
 	Chdir(string) error
+	Flock(fd int, how int) error
 }
 
 type System struct {

@@ -20,6 +20,7 @@ package btrfs
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 
 	"github.com/suse/elemental/v3/pkg/sys"
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
@@ -110,6 +111,15 @@ func SetBtrfsPartition(s *sys.System, path string) error {
 		return err
 	}
 	return SetDefaultSubvolume(s, subvolume)
+}
+
+// SetReadOnly sets the read-only property of the given subvolume
+func SetReadOnly(s *sys.System, path string, ro bool) error {
+	cmdOut, err := s.Runner().Run("btrfs", "property", "set", "-ts", path, "ro", strconv.FormatBool(ro))
+	if err != nil {
+		return fmt.Errorf("setting read-only property of '%s' to %t: %s: %w", path, ro, string(cmdOut), err)
+	}
+	return nil
 }
 
 // DeleteSubvolume removes the given subvolume. Before removing the subvolume

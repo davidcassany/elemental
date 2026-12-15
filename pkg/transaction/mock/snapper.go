@@ -1,5 +1,5 @@
 /*
-Copyright © 2022-2026 SUSE LLC
+Copyright © 2025-2026 SUSE LLC
 SPDX-License-Identifier: Apache-2.0
 
 Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,74 +23,97 @@ import (
 	"github.com/suse/elemental/v3/pkg/unpack"
 )
 
+var _ transaction.Transactioner = (*Transactioner)(nil)
+var _ transaction.Transaction = (*Transaction)(nil)
+
+// Transactioner is a mock of transaction.Transactioner, it starts the configured Trans.
 type Transactioner struct {
-	InitErr           error
-	StartErr          error
+	StartErr error
+	Trans    *Transaction
+}
+
+func NewTransactioner() *Transactioner {
+	return &Transactioner{Trans: &Transaction{}}
+}
+
+func (t *Transactioner) Start(_ *deployment.Deployment) (transaction.Transaction, error) {
+	if t.StartErr != nil {
+		return nil, t.StartErr
+	}
+	return t.Trans, nil
+}
+
+// Transaction is a mock of transaction.Transaction.
+type Transaction struct {
+	TransID           int
+	TransPath         string
+	SrcDigest         string
+	KernelCmdline     string
+	ActiveSnapshotIDs []int
+	SyncErr           error
+	MergeErr          error
+	LockErr           error
+	ApplyConfigErr    error
 	CommitErr         error
 	RollbackErr       error
-	Trans             *transaction.Transaction
-	UpgradeHelper     UpgradeHelper
-	SrcDigest         string
+	ActiveSnapshotErr error
 	rollbackCalled    bool
-	activeSnapshotIDs []int
 }
 
-type UpgradeHelper struct {
-	SyncError     error
-	MergeError    error
-	FstabError    error
-	LockError     error
-	srcDigest     string
-	kernelCmdline string
+func (t *Transaction) ID() int {
+	return t.TransID
 }
 
-func (u UpgradeHelper) SyncImageContent(imgSrc *deployment.ImageSource, _ *transaction.Transaction, _ ...unpack.Opt) error {
-	imgSrc.SetDigest(u.srcDigest)
-	return u.SyncError
+func (t *Transaction) Path() string {
+	return t.TransPath
 }
 
-func (u UpgradeHelper) Merge(_ *transaction.Transaction) error {
-	return u.MergeError
+func (t *Transaction) SyncImage(imgSrc *deployment.ImageSource, _ ...unpack.Opt) error {
+	imgSrc.SetDigest(t.SrcDigest)
+	return t.SyncErr
 }
 
-func (u UpgradeHelper) UpdateFstab(_ *transaction.Transaction) error {
-	return u.FstabError
+func (t *Transaction) Merge() error {
+	return t.MergeErr
 }
 
-func (u UpgradeHelper) Lock(_ *transaction.Transaction) error {
-	return u.LockError
+func (t *Transaction) Lock() error {
+	return t.LockErr
 }
 
-func (u UpgradeHelper) GenerateKernelCmdline(_ *transaction.Transaction) string {
-	return u.kernelCmdline
+func (t *Transaction) ApplyConfig(config func() error) error {
+	if t.ApplyConfigErr != nil {
+		return t.ApplyConfigErr
+	}
+	if config != nil {
+		return config()
+	}
+	return nil
 }
 
-func NewTransaction() transaction.Interface {
-	return &Transactioner{}
+func (t *Transaction) Commit(cleanup func() error) error {
+	if t.CommitErr != nil {
+		return t.CommitErr
+	}
+	if cleanup != nil {
+		return cleanup()
+	}
+	return nil
 }
 
-func (t Transactioner) Init(_ deployment.Deployment) (transaction.UpgradeHelper, error) {
-	t.UpgradeHelper.srcDigest = t.SrcDigest
-	return t.UpgradeHelper, t.InitErr
-}
-
-func (t Transactioner) Start() (*transaction.Transaction, error) {
-	return t.Trans, t.StartErr
-}
-
-func (t Transactioner) Commit(_ *transaction.Transaction, _ func() error) error {
-	return t.CommitErr
-}
-
-func (t *Transactioner) Rollback(_ *transaction.Transaction, _ error) error {
+func (t *Transaction) Rollback(_ error) error {
 	t.rollbackCalled = true
 	return t.RollbackErr
 }
 
-func (t Transactioner) RollbackCalled() bool {
+func (t *Transaction) RollbackCalled() bool {
 	return t.rollbackCalled
 }
 
-func (t Transactioner) GetActiveSnapshotIDs() ([]int, error) {
-	return t.activeSnapshotIDs, nil
+func (t *Transaction) GenerateKernelCmdline() string {
+	return t.KernelCmdline
+}
+
+func (t *Transaction) GetActiveSnapshotIDs() ([]int, error) {
+	return t.ActiveSnapshotIDs, t.ActiveSnapshotErr
 }

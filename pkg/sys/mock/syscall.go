@@ -17,13 +17,18 @@ limitations under the License.
 
 package mock
 
-import "errors"
+import (
+	"errors"
+	"syscall"
+)
 
 // FakeSyscall is a test helper method to track calls to syscall
 // It can also fail on Chroot command
 type Syscall struct {
 	chrootHistory []string // Track calls to chroot
 	ErrorOnChroot bool
+	ErrorOnFlock  bool
+	locked        bool // tracks flock was called with syscall.LOCK_SH
 }
 
 // Chroot will store the chroot call
@@ -37,6 +42,23 @@ func (f *Syscall) Chroot(path string) error {
 }
 
 func (f *Syscall) Chdir(_ string) error {
+	return nil
+}
+
+func (f *Syscall) Flock(fd int, how int) error {
+	if f.ErrorOnFlock || fd == 0 {
+		return errors.New("flock error")
+	}
+
+	switch {
+	case how&syscall.LOCK_EX != 0 && !f.locked:
+		f.locked = true
+	case how&syscall.LOCK_UN != 0 && f.locked:
+		f.locked = false
+	case (how&syscall.LOCK_SH != 0 || how&syscall.LOCK_EX != 0) && f.locked:
+		return syscall.EWOULDBLOCK
+	}
+
 	return nil
 }
 

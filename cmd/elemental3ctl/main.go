@@ -37,6 +37,7 @@ func main() {
 		cmd.NewInstallCommand(appName, action.Install),
 		cmd.NewUpgradeCommand(appName, action.Upgrade),
 		cmd.NewKernelModulesCommand(appName, action.ManageKernelModules),
+		cmd.NewSnapperPluginCommand(appName, action.SnapperPlugin),
 		cmd.NewUnpackImageCommand(appName, action.Unpack),
 		cmd.NewBuildInstallerCommand(appName, action.BuildInstaller),
 		cmd.NewResetCommand(appName, action.Reset),
